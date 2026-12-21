@@ -33,10 +33,12 @@ import {
   autoStep,
   serializeState,
   deserializeState,
+  resolveColors,
+  type ColorPick,
 } from "./games/blokus/engine";
 import { BlokusSocket, type ServerEvent } from "./socket";
-import { ShapePreview, GameMessage, Spinner, btn } from "./shared/ui";
-import { LobbyPage, LOBBY_BG, CARD_STYLE } from "./lobby/Lobby";
+import { ShapePreview, GameMessage, btn } from "./shared/ui";
+import { LobbyPage, SkyScreen, type WaitingKind } from "./lobby/Lobby";
 
 function colorLabel(c: ColorId, colorHex: Record<ColorId, string>): string {
   return PALETTE_NAMES[colorHex[c]] ?? COLOR_NAME[c];
@@ -162,20 +164,17 @@ const PieceTray: React.FC<{
 const DEV_SKIP = new URLSearchParams(window.location.search).has("dev");
 
 const Blokus: React.FC = () => {
-  const [customColors, setCustomColors] = useState<Partial<Record<ColorId, string>>>({});
-  const COLOR_HEX = useMemo(
-    () => ({ ...DEFAULT_COLOR_HEX, ...customColors } as Record<ColorId, string>),
-    [customColors]
-  );
-  const COLOR_LIGHT = useMemo(
-    () => ({
-      1: customColors[1] ? lightenColor(customColors[1]) : DEFAULT_COLOR_LIGHT[1],
-      2: customColors[2] ? lightenColor(customColors[2]) : DEFAULT_COLOR_LIGHT[2],
-      3: customColors[3] ? lightenColor(customColors[3]) : DEFAULT_COLOR_LIGHT[3],
-      4: customColors[4] ? lightenColor(customColors[4]) : DEFAULT_COLOR_LIGHT[4],
-    } as Record<ColorId, string>),
-    [customColors]
-  );
+  // The four board colours, worked out from both players' picks at the start.
+  const [COLOR_HEX, setColorHex] = useState<Record<ColorId, string>>(DEFAULT_COLOR_HEX);
+  const COLOR_LIGHT = useMemo(() => {
+    const light = {} as Record<ColorId, string>;
+    for (const id of COLOR_ORDER) {
+      light[id] = COLOR_HEX[id] === DEFAULT_COLOR_HEX[id] ? DEFAULT_COLOR_LIGHT[id] : lightenColor(COLOR_HEX[id]);
+    }
+    return light;
+  }, [COLOR_HEX]);
+  // This player's own two colours (null = defaults), kept for rematches.
+  const myPicksRef = useRef<ColorPick | null>(null);
 
   const [gameStarted, setGameStarted] = useState(DEV_SKIP);
   const [state, setState] = useState<GameState>(makeInitialState);
@@ -198,10 +197,12 @@ const Blokus: React.FC = () => {
   const [myName, setMyName] = useState("");
   const [opponentName, setOpponentName] = useState("");
   const [lobbyStatus, setLobbyStatus] = useState<"idle" | "waiting">("idle");
+  const [waitingKind, setWaitingKind] = useState<WaitingKind>("matchmaking");
   const [gameSettings, setGameSettings] = useState<GameSettings>({ mode: "classic", timerSeconds: 20 });
   const [turnTimeLeft, setTurnTimeLeft] = useState<number | null>(null);
   // What this player picked in the lobby, to spot when the server overrides it.
-  const requestedSettingsRef = useRef<GameSettings>(gameSettings);
+  // Null when joining someone else's table, where their settings are expected.
+  const requestedSettingsRef = useRef<GameSettings | null>(gameSettings);
 
   useEffect(() => {
     return () => { socketRef.current?.close(); };
@@ -306,25 +307,14 @@ const Blokus: React.FC = () => {
         const myId = event.playerId as PlayerId;
         setMyPlayerId(myId);
         setOpponentName(event.opponentName);
-        if (event.opponentColors) {
-          const opponentId: PlayerId = myId === "A" ? "B" : "A";
-          const opponentColorIds = COLORS_FOR[opponentId];
-          const opponentOverrides: Partial<Record<string, string>> = {};
-          for (const cId of opponentColorIds) {
-            const hex = event.opponentColors[cId];
-            if (hex) opponentOverrides[cId] = hex;
-          }
-          if (Object.keys(opponentOverrides).length > 0) {
-            setCustomColors((prev) => ({ ...prev, ...opponentOverrides }));
-          }
-        }
+        setColorHex(resolveColors(event.colors ?? {}));
         // Play with the settings the server chose. In a private game these are
         // the creator's, which may differ from what this player picked.
         let startMessage = "";
         if (event.settings) {
           const s = event.settings;
           const asked = requestedSettingsRef.current;
-          if (s.mode !== asked.mode || (s.mode === "timed" && s.timerSeconds !== asked.timerSeconds)) {
+          if (asked && (s.mode !== asked.mode || (s.mode === "timed" && s.timerSeconds !== asked.timerSeconds))) {
             startMessage = s.mode === "timed"
               ? `Your opponent set this game to Timed (${s.timerSeconds}s per move).`
               : "Your opponent set this game to Classic (no time limit).";
@@ -339,11 +329,14 @@ const Blokus: React.FC = () => {
         setMyPlayerId(event.playerId as PlayerId);
         setOpponentName(event.opponentName);
         if (event.settings) setGameSettings(event.settings);
+        if (event.colors) setColorHex(resolveColors(event.colors));
         if (event.state) setState(deserializeState(event.state));
         setGameStarted(true);
         setLobbyStatus("idle");
         setRematchWaiting(false);
         setMessage("Reconnected!");
+      } else if (event.type === "waiting") {
+        setLobbyCode(event.code);
       } else if (event.type === "state") {
         setState(deserializeState(event.state));
       } else if (event.type === "reconnecting") {
@@ -366,56 +359,63 @@ const Blokus: React.FC = () => {
     return import.meta.env.VITE_WS_URL ?? `${proto}://${window.location.host}/ws`;
   }
 
-  function handleFindGame(name: string, preferredSide: "A" | "B", settings: GameSettings) {
+  const randomSide = (): PlayerId => (Math.random() > 0.5 ? "A" : "B");
+
+  function startWaiting(name: string, kind: WaitingKind, settings: GameSettings | null, picks: ColorPick | null) {
+    socketRef.current?.close();
     setMyName(name);
-    setGameSettings(settings);
+    if (settings) setGameSettings(settings);
     requestedSettingsRef.current = settings;
+    myPicksRef.current = picks;
+    setWaitingKind(kind);
     setLobbyStatus("waiting");
+    setLobbyCode(null);
+    setLobbyError(null);
     const socket = new BlokusSocket();
     socketRef.current = socket;
     makeSocketHandlers(socket);
-    socket.connect(wsUrl(), name, preferredSide, settings, { ...DEFAULT_COLOR_HEX, ...customColors });
+    return socket;
   }
 
-  function handleCreateLobby(name: string, preferredSide: "A" | "B", settings: GameSettings) {
-    setMyName(name);
-    setGameSettings(settings);
-    requestedSettingsRef.current = settings;
-    setLobbyStatus("waiting");
-    setLobbyCode(null);
-    setLobbyError(null);
-    const socket = new BlokusSocket();
-    socketRef.current = socket;
+  function handleFindGame(name: string, settings: GameSettings, picks: ColorPick | null, side: PlayerId = randomSide()) {
+    const socket = startWaiting(name, "matchmaking", settings, picks);
+    socket.connect(wsUrl(), name, side, settings, picks);
+  }
+
+  function handleCreateLobby(name: string, settings: GameSettings, picks: ColorPick | null) {
+    const socket = startWaiting(name, "private", settings, picks);
+    const handle = socket.onEvent!;
     socket.onEvent = (event: ServerEvent) => {
-      if (event.type === "lobby_created") {
-        setLobbyCode(event.code);
-      } else {
-        makeSocketHandlers(socket);
-        socket.onEvent!(event);
-      }
+      if (event.type === "lobby_created") setLobbyCode(event.code);
+      else handle(event);
     };
-    socket.createLobby(wsUrl(), name, preferredSide, settings, { ...DEFAULT_COLOR_HEX, ...customColors });
+    socket.createLobby(wsUrl(), name, randomSide(), settings, picks);
   }
 
-  function handleJoinLobby(name: string, code: string, settings: GameSettings) {
-    setMyName(name);
-    setGameSettings(settings);
-    requestedSettingsRef.current = settings;
-    setLobbyStatus("waiting");
-    setLobbyCode(null);
-    setLobbyError(null);
-    const socket = new BlokusSocket();
-    socketRef.current = socket;
+  function handleJoinLobby(name: string, code: string, picks: ColorPick | null, fromList = false) {
+    const socket = startWaiting(name, "joining", null, picks);
+    const handle = socket.onEvent!;
     socket.onEvent = (event: ServerEvent) => {
       if (event.type === "lobby_not_found") {
-        setLobbyError("Game code not found. Check the code and try again.");
+        socket.close();
+        socketRef.current = null;
+        setLobbyError(fromList
+          ? "Someone else just took that table."
+          : "No open game with that code. Check it and try again.");
         setLobbyStatus("idle");
       } else {
-        makeSocketHandlers(socket);
-        socket.onEvent!(event);
+        handle(event);
       }
     };
-    socket.joinLobby(wsUrl(), name, code, { ...DEFAULT_COLOR_HEX, ...customColors });
+    socket.joinLobby(wsUrl(), name, code, picks);
+  }
+
+  function cancelWaiting() {
+    socketRef.current?.close();
+    socketRef.current = null;
+    setLobbyStatus("idle");
+    setLobbyCode(null);
+    setRematchWaiting(false);
   }
 
   function rotateSelected() {
@@ -487,6 +487,7 @@ const Blokus: React.FC = () => {
     setOpponentAbandoned(false);
     setTurnTimeLeft(null);
     setGameSettings({ mode: "classic", timerSeconds: 20 });
+    setColorHex(DEFAULT_COLOR_HEX);
   }
 
   function handleRematch() {
@@ -508,7 +509,8 @@ const Blokus: React.FC = () => {
     setLobbyError(null);
     setDisconnectCountdown(null);
     setOpponentAbandoned(false);
-    handleFindGame(name, nextSide, gameSettings);
+    setColorHex(DEFAULT_COLOR_HEX);
+    handleFindGame(name, gameSettings, myPicksRef.current, nextSide);
   }
 
   const preview = useMemo(() => {
@@ -605,29 +607,29 @@ const Blokus: React.FC = () => {
   if (!gameStarted) {
     if (rematchWaiting) {
       return (
-        <div style={{ ...LOBBY_BG, gap: 16 }}>
-          <h1 style={{ margin: 0, fontSize: 48, letterSpacing: 4, fontWeight: 800 }}>BLOKUS BESTIES</h1>
-          <div style={{ ...CARD_STYLE, alignItems: "center", textAlign: "center" }}>
-            <Spinner />
-            <p style={{ margin: 0, color: "#94a3b8", fontSize: 15 }}>
-              Waiting for {opponentName || "opponent"} to rematch…
-            </p>
-            <button onClick={resetGame} style={{ ...btn("ghost"), fontSize: 13 }}>Cancel</button>
-          </div>
-        </div>
+        <SkyScreen
+          title="REMATCH?"
+          text={`Waiting for ${opponentName || "your opponent"} to play again…`}
+          onCancel={() => { cancelWaiting(); resetGame(); }}
+          cancelLabel="CANCEL"
+        />
       );
     }
     return (
       <LobbyPage
         status={lobbyStatus}
+        waitingKind={waitingKind}
+        waitingSettings={gameSettings}
+        waitingPicks={myPicksRef.current}
+        myName={myName}
         onFindGame={handleFindGame}
         onCreateLobby={handleCreateLobby}
         onJoinLobby={handleJoinLobby}
+        onCancel={cancelWaiting}
         lobbyCode={lobbyCode}
         lobbyError={lobbyError}
         onClearError={() => setLobbyError(null)}
-        customColors={{ ...DEFAULT_COLOR_HEX, ...customColors }}
-        onCustomColorChange={(id, hex) => setCustomColors((prev) => ({ ...prev, [id]: hex }))}
+        wsUrl={wsUrl()}
       />
     );
   }

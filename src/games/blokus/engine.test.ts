@@ -18,6 +18,8 @@ import {
   isFirstMove,
   isGameOver,
   placePiece,
+  resolveColors,
+  DEFAULT_COLOR_HEX,
   skipTurn,
   resign,
   autoStep,
@@ -225,4 +227,43 @@ test("state survives a round trip through JSON", () => {
   assert.ok(r.ok);
   const back = deserializeState(JSON.parse(JSON.stringify(serializeState(r.state))));
   assert.deepEqual(back, r.state);
+});
+
+// -------------------- Player colours --------------------
+
+test("resolveColors: no picks gives the defaults", () => {
+  assert.deepEqual(resolveColors({}), DEFAULT_COLOR_HEX);
+});
+
+test("resolveColors: each player's picks go on their own colours in turn order", () => {
+  const c = resolveColors({ A: ["#7c3aed", "#ea580c"], B: ["#0d9488", "#e11d48"] });
+  assert.equal(c[1], "#7c3aed"); // A's first colour
+  assert.equal(c[3], "#ea580c"); // A's second colour
+  assert.equal(c[2], "#0d9488"); // B's first colour
+  assert.equal(c[4], "#e11d48"); // B's second colour
+});
+
+test("resolveColors: when B picks A's colour, B falls back to its default", () => {
+  const c = resolveColors({ A: ["#7c3aed", "#ea580c"], B: ["#7c3aed", "#e11d48"] });
+  assert.equal(c[1], "#7c3aed");
+  assert.equal(c[2], DEFAULT_COLOR_HEX[2]);
+});
+
+test("resolveColors: a near-identical shade also counts as a clash", () => {
+  const c = resolveColors({ A: ["#2563eb", "#dc2626"], B: ["#2a65ea", "#16a34a"] });
+  assert.equal(c[2], DEFAULT_COLOR_HEX[2]);
+});
+
+test("resolveColors: when B's default is taken too, B gets a free default", () => {
+  // A took yellow (B's default first colour); B also picked yellow.
+  const c = resolveColors({ A: ["#eab308", "#dc2626"], B: ["#eab308", "#16a34a"] });
+  const all = [c[1], c[2], c[3], c[4]];
+  assert.equal(new Set(all).size, 4);
+  assert.equal(c[2], DEFAULT_COLOR_HEX[1]); // blue was free
+});
+
+test("resolveColors: a player's two picks can't clash with each other either", () => {
+  const c = resolveColors({ A: ["#7c3aed", "#7c3aed"] });
+  assert.equal(c[1], "#7c3aed");
+  assert.equal(c[3], DEFAULT_COLOR_HEX[3]);
 });

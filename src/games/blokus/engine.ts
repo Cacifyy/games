@@ -167,6 +167,44 @@ export const PLAYER_FOR_COLOR: Record<ColorId, PlayerId> = {
   4: "B",
 };
 
+// -------------------- Player colours --------------------
+// Each player picks two colours (or keeps the defaults) before they know which
+// side they'll get. Their first pick goes on their first colour in turn order.
+
+export type ColorPick = [string, string];
+
+function hexToRgb(hex: string): [number, number, number] {
+  const n = parseInt(hex.replace("#", ""), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/** True when two colours are hard to tell apart on the board. */
+export function colorsClash(a: string, b: string): boolean {
+  const [r1, g1, b1] = hexToRgb(a);
+  const [r2, g2, b2] = hexToRgb(b);
+  return Math.hypot(r1 - r2, g1 - g2, b1 - b2) < 60;
+}
+
+/**
+ * The four board colours for a game. Player A's picks win: any of player B's
+ * colours that clash with one already taken falls back to B's default, or
+ * to the first default that's still free. Both clients get the same answer.
+ */
+export function resolveColors(picks: { A?: ColorPick | null; B?: ColorPick | null }): Record<ColorId, string> {
+  const out = { ...DEFAULT_COLOR_HEX };
+  const taken: string[] = [];
+  for (const player of ["A", "B"] as PlayerId[]) {
+    const pick = picks[player];
+    COLORS_FOR[player].forEach((id, i) => {
+      const options = [pick?.[i], DEFAULT_COLOR_HEX[id], ...COLOR_ORDER.map((c) => DEFAULT_COLOR_HEX[c])];
+      const chosen = options.find((hex) => hex && !taken.some((t) => colorsClash(t, hex))) ?? DEFAULT_COLOR_HEX[id];
+      out[id] = chosen;
+      taken.push(chosen);
+    });
+  }
+  return out;
+}
+
 // -------------------- Piece definitions (21 standard) --------------------
 
 export const PIECES: PieceDef[] = [

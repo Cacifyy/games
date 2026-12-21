@@ -3,14 +3,17 @@
 // GameState.remaining uses Set<string>, which isn't JSON-serializable,
 // so we convert to/from string[] at the boundary here.
 
-import type { GameSettings, PlayerId, SerializedState } from "./games/blokus/engine";
+import type { ColorPick, GameSettings, PlayerId, SerializedState } from "./games/blokus/engine";
 export type { PlayerId, ColorId, SerializedState } from "./games/blokus/engine";
+
+// Both players' colour picks; null means that player kept the defaults.
+export type GameColors = { A: ColorPick | null; B: ColorPick | null };
 
 // `settings` is what the server decided this game uses; both players get the same.
 export type ServerEvent =
-  | { type: "waiting" }
-  | { type: "start";               playerId: PlayerId; opponentName: string; token: string; opponentColors?: Record<string, string>; settings?: GameSettings }
-  | { type: "rejoined";            playerId: PlayerId; opponentName: string; state: SerializedState | null; settings?: GameSettings }
+  | { type: "waiting";             code: string }
+  | { type: "start";               playerId: PlayerId; opponentName: string; token: string; colors?: GameColors; settings?: GameSettings }
+  | { type: "rejoined";            playerId: PlayerId; opponentName: string; state: SerializedState | null; settings?: GameSettings; colors?: GameColors }
   | { type: "state";               state: SerializedState }
   | { type: "opponent_disconnected" }
   | { type: "opponent_reconnected" }
@@ -41,17 +44,17 @@ export class BlokusSocket {
 
   // ── Public API ────────────────────────────────────────────────────────────
 
-  connect(url: string, name: string, preferredSide: "A" | "B", settings: GameSettings, colors?: Record<string, string>): void {
+  connect(url: string, name: string, preferredSide: "A" | "B", settings: GameSettings, colors?: ColorPick | null): void {
     this.wsUrl = url;
     this._dial(() => this._send({ type: "join", name, preferredSide, settings, colors }));
   }
 
-  createLobby(url: string, name: string, preferredSide: "A" | "B", settings: GameSettings, colors?: Record<string, string>): void {
+  createLobby(url: string, name: string, preferredSide: "A" | "B", settings: GameSettings, colors?: ColorPick | null): void {
     this.wsUrl = url;
     this._dial(() => this._send({ type: "create_lobby", name, preferredSide, settings, colors }));
   }
 
-  joinLobby(url: string, name: string, code: string, colors?: Record<string, string>): void {
+  joinLobby(url: string, name: string, code: string, colors?: ColorPick | null): void {
     this.wsUrl = url;
     this._dial(() => this._send({ type: "join_lobby", name, code, colors }));
   }
@@ -153,5 +156,58 @@ export class BlokusSocket {
 
   private _clearToken(): void {
     try { sessionStorage.removeItem(SESSION_KEY); } catch {}
+  }
+}
+
+// ── Open tables ─────────────────────────────────────────────────────────────
+
+export interface OpenTable {
+  code: string;
+  name: string;
+  settings: GameSettings;
+  colors: ColorPick | null;
+  /** When the table opened, in this browser's clock (ms). */
+  since: number;
+}
+
+/** Keeps a live list of the server's open tables while the home screen is up. */
+export class TablesWatcher {
+  private ws: WebSocket | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
+
+  constructor(private readonly url: string, private readonly onTables: (tables: OpenTable[]) => void) {
+    this._dial();
+  }
+
+  close(): void {
+    this.closed = true;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    if (this.ws) {
+      this.ws.onclose = null;
+      this.ws.close();
+      this.ws = null;
+    }
+  }
+
+  private _dial(): void {
+    const ws = new WebSocket(this.url);
+    this.ws = ws;
+    ws.onopen = () => ws.send(JSON.stringify({ type: "watch" }));
+    ws.onmessage = (e) => {
+      try {
+        const msg = JSON.parse(e.data as string);
+        if (msg.type !== "tables" || !Array.isArray(msg.tables)) return;
+        // Server times → local clock, so "waiting 2 min" survives clock skew.
+        const offset = Date.now() - Number(msg.now);
+        this.onTables(msg.tables.map((t: OpenTable) => ({ ...t, since: Number(t.since) + offset })));
+      } catch {
+        // ignore malformed frames
+      }
+    };
+    ws.onclose = () => {
+      if (this.closed || this.ws !== ws) return;
+      this.retryTimer = setTimeout(() => this._dial(), 5_000);
+    };
   }
 }

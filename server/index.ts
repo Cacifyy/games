@@ -6,16 +6,23 @@ type PlayerId = "A" | "B";
 
 interface GameSettings { mode: "classic" | "timed"; timerSeconds: number }
 
-interface JoinMsg         { type: "join";         name: string; preferredSide: PlayerId; colors?: Record<string, string>; settings?: unknown }
+// A player's two colours, in turn order. Missing means the default colours.
+type ColorPick = [string, string];
+
+// "join" is matchmaking: pair with a listed table of the same time setting,
+// or open a listed table. "create_lobby" opens an unlisted table (code only).
+interface JoinMsg         { type: "join";         name: string; preferredSide: PlayerId; colors?: ColorPick; settings?: unknown }
 interface RejoinMsg       { type: "rejoin";       token: string }
 interface MoveMsg         { type: "move";         state: unknown }
-interface CreateLobbyMsg  { type: "create_lobby"; name: string; preferredSide: PlayerId; colors?: Record<string, string>; settings?: unknown }
-interface JoinLobbyMsg    { type: "join_lobby";   name: string; code: string; colors?: Record<string, string> }
+interface CreateLobbyMsg  { type: "create_lobby"; name: string; preferredSide: PlayerId; colors?: ColorPick; settings?: unknown }
+interface JoinLobbyMsg    { type: "join_lobby";   name: string; code: string; colors?: ColorPick }
+// Home screen asks for the live list of open tables.
+interface WatchMsg        { type: "watch" }
 // Sent by a client just before it closes on purpose. Closes can take a few
 // seconds to reach us through Fly's proxy, so this lets us drop the player
 // from the queue straight away instead of pairing someone with them.
 interface LeaveMsg        { type: "leave" }
-type ClientMsg = JoinMsg | RejoinMsg | MoveMsg | CreateLobbyMsg | JoinLobbyMsg | LeaveMsg;
+type ClientMsg = JoinMsg | RejoinMsg | MoveMsg | CreateLobbyMsg | JoinLobbyMsg | LeaveMsg | WatchMsg;
 
 const PORT = Number(process.env.PORT ?? 3001);
 const GRACE_MS = 60_000; // wait 60s before declaring a player gone
@@ -24,6 +31,7 @@ interface PlayerSlot {
   token: string;
   name: string;
   ws: WebSocket | null;
+  colors?: ColorPick;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -34,22 +42,29 @@ interface Game {
   state: unknown; // latest serialized game state (null until first move)
 }
 
-// A player waiting to be paired (quick match queue or private lobby creator).
-interface Waiting {
+// A player waiting for an opponent. Every table has a code a friend can use;
+// listed tables (from matchmaking) also show in everyone's Open tables.
+interface Table {
+  code: string;
   ws: WebSocket;
   name: string;
   preferredSide: PlayerId;
-  colors?: Record<string, string>;
+  colors?: ColorPick;
   settings: GameSettings;
+  listed: boolean;
+  since: number;
 }
 
-const TIMER_OPTIONS = [10, 15, 20, 25, 30];
+// Custom times allow any whole number of seconds in this range.
+const MIN_TIMER = 5;
+const MAX_TIMER = 90;
 
 // Clients from before settings were sent (or bad input) get classic.
 function normalizeSettings(raw: unknown): GameSettings {
   const s = raw as Partial<GameSettings> | undefined;
-  if (s?.mode === "timed" && TIMER_OPTIONS.includes(Number(s.timerSeconds))) {
-    return { mode: "timed", timerSeconds: Number(s.timerSeconds) };
+  const secs = Number(s?.timerSeconds);
+  if (s?.mode === "timed" && Number.isInteger(secs) && secs >= MIN_TIMER && secs <= MAX_TIMER) {
+    return { mode: "timed", timerSeconds: secs };
   }
   return { mode: "classic", timerSeconds: 20 };
 }
@@ -72,14 +87,32 @@ const sessions = new Map<string, { game: Game; playerId: PlayerId }>();
 // socket → session info
 const sockets  = new Map<WebSocket, { game: Game; playerId: PlayerId }>();
 
-// queue key (mode + timer) → player waiting for a quick match
-const waiting = new Map<string, Waiting>();
+// code → waiting player. Insertion order is oldest first.
+const tables = new Map<string, Table>();
 
-// code → private lobby creator
-const privateLobbies = new Map<string, Waiting>();
+// Sockets on the home screen that want Open tables updates.
+const watchers = new Set<WebSocket>();
 
 function generateCode(): string {
-  return crypto.randomBytes(3).toString("hex").toUpperCase(); // e.g. "A3F2C1"
+  let code: string;
+  do {
+    code = crypto.randomBytes(3).toString("hex").toUpperCase(); // e.g. "A3F2C1"
+  } while (tables.has(code));
+  return code;
+}
+
+function listedTables() {
+  return [...tables.values()]
+    .filter((t) => t.listed && t.ws.readyState === WebSocket.OPEN)
+    .map((t) => ({ code: t.code, name: t.name, settings: t.settings, colors: t.colors ?? null, since: t.since }));
+}
+
+function sendTables(ws: WebSocket): void {
+  send(ws, { type: "tables", tables: listedTables(), now: Date.now() });
+}
+
+function broadcastTables(): void {
+  for (const w of watchers) sendTables(w);
 }
 
 function send(ws: WebSocket | null, payload: object): void {
@@ -112,14 +145,12 @@ function cleanSide(v: unknown): PlayerId {
   return v === "B" ? "B" : "A";
 }
 
-// Colour overrides are relayed to the opponent: keep only short string values.
-function cleanColors(v: unknown): Record<string, string> | undefined {
-  if (!isRecord(v)) return undefined;
-  const out: Record<string, string> = {};
-  for (const [k, val] of Object.entries(v)) {
-    if (typeof val === "string" && val.length <= 32) out[k] = val;
-  }
-  return out;
+// Colours are shown to other players, so only accept two #rrggbb values.
+const HEX = /^#[0-9a-f]{6}$/i;
+function cleanColors(v: unknown): ColorPick | undefined {
+  if (!Array.isArray(v) || v.length !== 2) return undefined;
+  if (!v.every((c) => typeof c === "string" && HEX.test(c))) return undefined;
+  return [v[0].toLowerCase(), v[1].toLowerCase()];
 }
 
 function parseClientMsg(text: string): ClientMsg | null {
@@ -145,26 +176,32 @@ function parseClientMsg(text: string): ClientMsg | null {
       return isRecord(raw.state) ? { type: "move", state: raw.state } : null;
     case "leave":
       return { type: "leave" };
+    case "watch":
+      return { type: "watch" };
     default:
       return null;
   }
 }
 
-// Take a socket out of the quick-match queue or private lobbies.
-// Returns the player's name if they were waiting, otherwise null.
+// Take a socket's table down. Returns the player's name if they had one.
 function removeWaiting(ws: WebSocket): string | null {
-  for (const [key, w] of waiting) {
-    if (w.ws === ws) { waiting.delete(key); return w.name; }
-  }
-  for (const [code, lobby] of privateLobbies) {
-    if (lobby.ws === ws) { privateLobbies.delete(code); return lobby.name; }
+  for (const [code, t] of tables) {
+    if (t.ws === ws) {
+      tables.delete(code);
+      if (t.listed) broadcastTables();
+      return t.name;
+    }
   }
   return null;
 }
 
+function colorsOf(game: Game) {
+  return { A: game.players.A.colors ?? null, B: game.players.B.colors ?? null };
+}
+
 // Pair a waiting player with a newcomer. The waiting player's side and
 // settings win; both clients are told the settings so they run the same game.
-function startGame(host: Waiting, ws: WebSocket, name: string, colors?: Record<string, string>): Game {
+function startGame(host: Table, ws: WebSocket, name: string, colors?: ColorPick): Game {
   const gameId = crypto.randomUUID();
   const tokenA = crypto.randomUUID();
   const tokenB = crypto.randomUUID();
@@ -174,8 +211,8 @@ function startGame(host: Waiting, ws: WebSocket, name: string, colors?: Record<s
   const game: Game = {
     id: gameId,
     players: {
-      [sideA]: { token: tokenA, name: host.name, ws: host.ws, disconnectTimer: null },
-      [sideB]: { token: tokenB, name,             ws,          disconnectTimer: null },
+      [sideA]: { token: tokenA, name: host.name, ws: host.ws, colors: host.colors, disconnectTimer: null },
+      [sideB]: { token: tokenB, name,             ws,          colors,              disconnectTimer: null },
     } as Record<PlayerId, PlayerSlot>,
     settings: host.settings,
     state: null,
@@ -186,8 +223,9 @@ function startGame(host: Waiting, ws: WebSocket, name: string, colors?: Record<s
   sockets.set(host.ws, { game, playerId: sideA });
   sockets.set(ws,      { game, playerId: sideB });
 
-  send(host.ws, { type: "start", playerId: sideA, opponentName: name,      token: tokenA, opponentColors: colors,      settings: game.settings });
-  send(ws,      { type: "start", playerId: sideB, opponentName: host.name, token: tokenB, opponentColors: host.colors, settings: game.settings });
+  const allColors = colorsOf(game);
+  send(host.ws, { type: "start", playerId: sideA, opponentName: name,      token: tokenA, colors: allColors, settings: game.settings });
+  send(ws,      { type: "start", playerId: sideB, opponentName: host.name, token: tokenB, colors: allColors, settings: game.settings });
   return game;
 }
 
@@ -231,56 +269,69 @@ wss.on("connection", (ws) => {
         opponentName: partnerSlot.name,
         state: game.state ?? null,
         settings: game.settings,
+        colors: colorsOf(game),
       });
       send(partnerSlot.ws, { type: "opponent_reconnected" });
       console.log(`${slot.name} rejoined game ${game.id}`);
       return;
     }
 
-    // ── New join ─────────────────────────────────────────────────────────────
+    // ── Matchmaking ──────────────────────────────────────────────────────────
     if (msg.type === "join") {
+      removeWaiting(ws);
       const settings = normalizeSettings(msg.settings);
       const key = queueKey(settings);
-      let host = waiting.get(key);
-      if (host && host.ws.readyState !== WebSocket.OPEN) {
-        waiting.delete(key); // already closing; don't pair with it
-        host = undefined;
-      }
-      if (!host) {
-        waiting.set(key, { ws, name: msg.name, preferredSide: msg.preferredSide, colors: msg.colors, settings });
-        send(ws, { type: "waiting" });
-        console.log(`${msg.name} is waiting for an opponent [${key}]`);
-      } else {
-        waiting.delete(key);
+      // Oldest open listed table with the same time setting.
+      const host = [...tables.values()].find(
+        (t) => t.listed && t.ws !== ws && t.ws.readyState === WebSocket.OPEN && queueKey(t.settings) === key,
+      );
+      if (host) {
+        tables.delete(host.code);
+        broadcastTables();
         const game = startGame(host, ws, msg.name, msg.colors);
         console.log(`Paired: ${host.name} vs ${msg.name} [${key}] [${game.id}]`);
+      } else {
+        const code = generateCode();
+        tables.set(code, { code, ws, name: msg.name, preferredSide: msg.preferredSide, colors: msg.colors, settings, listed: true, since: Date.now() });
+        send(ws, { type: "waiting", code });
+        broadcastTables();
+        console.log(`${msg.name} opened table [${code}] [${key}]`);
       }
       return;
     }
 
-    // ── Create private lobby ─────────────────────────────────────────────────
+    // ── Private game: a table only reachable by its code ─────────────────────
     if (msg.type === "create_lobby") {
+      removeWaiting(ws);
       const code = generateCode();
       const settings = normalizeSettings(msg.settings);
-      privateLobbies.set(code, { ws, name: msg.name, preferredSide: msg.preferredSide, colors: msg.colors, settings });
+      tables.set(code, { code, ws, name: msg.name, preferredSide: msg.preferredSide, colors: msg.colors, settings, listed: false, since: Date.now() });
       send(ws, { type: "lobby_created", code });
-      console.log(`${msg.name} created private lobby [${code}] [${queueKey(settings)}]`);
+      console.log(`${msg.name} created private table [${code}] [${queueKey(settings)}]`);
       return;
     }
 
-    // ── Join private lobby ───────────────────────────────────────────────────
+    // ── Join a table by code (typed by a friend, or picked from Open tables) ─
     if (msg.type === "join_lobby") {
-      const code = msg.code.toUpperCase();
-      const lobby = privateLobbies.get(code);
-      if (!lobby) {
+      const code = msg.code.trim().toUpperCase();
+      const table = tables.get(code);
+      if (!table || table.ws === ws || table.ws.readyState !== WebSocket.OPEN) {
         send(ws, { type: "lobby_not_found" });
         return;
       }
-      privateLobbies.delete(code);
+      tables.delete(code);
+      if (table.listed) broadcastTables();
 
-      // The joiner plays with the creator's settings, whatever they picked.
-      const game = startGame(lobby, ws, msg.name, msg.colors);
-      console.log(`Private game: ${lobby.name} vs ${msg.name} [${queueKey(game.settings)}] [${game.id}]`);
+      // The joiner plays with the host's settings, whatever they picked.
+      const game = startGame(table, ws, msg.name, msg.colors);
+      console.log(`Joined table: ${table.name} vs ${msg.name} [${queueKey(game.settings)}] [${game.id}]`);
+      return;
+    }
+
+    // ── Watch Open tables ────────────────────────────────────────────────────
+    if (msg.type === "watch") {
+      watchers.add(ws);
+      sendTables(ws);
       return;
     }
 
@@ -315,6 +366,7 @@ wss.on("connection", (ws) => {
   ws.on("close", () => {
     console.log(`Client disconnected (${wss.clients.size} remaining)`);
 
+    watchers.delete(ws);
     if (removeWaiting(ws)) return;
 
     const session = sockets.get(ws);
