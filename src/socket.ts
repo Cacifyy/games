@@ -3,13 +3,14 @@
 // GameState.remaining uses Set<string>, which isn't JSON-serializable,
 // so we convert to/from string[] at the boundary here.
 
-import type { PlayerId, SerializedState } from "./games/blokus/engine";
+import type { GameSettings, PlayerId, SerializedState } from "./games/blokus/engine";
 export type { PlayerId, ColorId, SerializedState } from "./games/blokus/engine";
 
+// `settings` is what the server decided this game uses; both players get the same.
 export type ServerEvent =
   | { type: "waiting" }
-  | { type: "start";               playerId: PlayerId; opponentName: string; token: string; opponentColors?: Record<string, string> }
-  | { type: "rejoined";            playerId: PlayerId; opponentName: string; state: SerializedState | null }
+  | { type: "start";               playerId: PlayerId; opponentName: string; token: string; opponentColors?: Record<string, string>; settings?: GameSettings }
+  | { type: "rejoined";            playerId: PlayerId; opponentName: string; state: SerializedState | null; settings?: GameSettings }
   | { type: "state";               state: SerializedState }
   | { type: "opponent_disconnected" }
   | { type: "opponent_reconnected" }
@@ -32,14 +33,14 @@ export class BlokusSocket {
 
   // ── Public API ────────────────────────────────────────────────────────────
 
-  connect(url: string, name: string, preferredSide: "A" | "B", colors?: Record<string, string>): void {
+  connect(url: string, name: string, preferredSide: "A" | "B", settings: GameSettings, colors?: Record<string, string>): void {
     this.wsUrl = url;
-    this._dial(() => this._send({ type: "join", name, preferredSide, colors }));
+    this._dial(() => this._send({ type: "join", name, preferredSide, settings, colors }));
   }
 
-  createLobby(url: string, name: string, preferredSide: "A" | "B", colors?: Record<string, string>): void {
+  createLobby(url: string, name: string, preferredSide: "A" | "B", settings: GameSettings, colors?: Record<string, string>): void {
     this.wsUrl = url;
-    this._dial(() => this._send({ type: "create_lobby", name, preferredSide, colors }));
+    this._dial(() => this._send({ type: "create_lobby", name, preferredSide, settings, colors }));
   }
 
   joinLobby(url: string, name: string, code: string, colors?: Record<string, string>): void {

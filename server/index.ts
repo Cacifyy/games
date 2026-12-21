@@ -4,10 +4,12 @@ import crypto from "crypto";
 
 type PlayerId = "A" | "B";
 
-interface JoinMsg         { type: "join";         name: string; preferredSide: PlayerId; colors?: Record<string, string> }
+interface GameSettings { mode: "classic" | "timed"; timerSeconds: number }
+
+interface JoinMsg         { type: "join";         name: string; preferredSide: PlayerId; colors?: Record<string, string>; settings?: unknown }
 interface RejoinMsg       { type: "rejoin";       token: string }
 interface MoveMsg         { type: "move";         state: unknown }
-interface CreateLobbyMsg  { type: "create_lobby"; name: string; preferredSide: PlayerId; colors?: Record<string, string> }
+interface CreateLobbyMsg  { type: "create_lobby"; name: string; preferredSide: PlayerId; colors?: Record<string, string>; settings?: unknown }
 interface JoinLobbyMsg    { type: "join_lobby";   name: string; code: string; colors?: Record<string, string> }
 type ClientMsg = JoinMsg | RejoinMsg | MoveMsg | CreateLobbyMsg | JoinLobbyMsg;
 
@@ -24,7 +26,33 @@ interface PlayerSlot {
 interface Game {
   id: string;
   players: Record<PlayerId, PlayerSlot>;
+  settings: GameSettings;
   state: unknown; // latest serialized game state (null until first move)
+}
+
+// A player waiting to be paired (quick match queue or private lobby creator).
+interface Waiting {
+  ws: WebSocket;
+  name: string;
+  preferredSide: PlayerId;
+  colors?: Record<string, string>;
+  settings: GameSettings;
+}
+
+const TIMER_OPTIONS = [10, 15, 20, 25, 30];
+
+// Clients from before settings were sent (or bad input) get classic.
+function normalizeSettings(raw: unknown): GameSettings {
+  const s = raw as Partial<GameSettings> | undefined;
+  if (s?.mode === "timed" && TIMER_OPTIONS.includes(Number(s.timerSeconds))) {
+    return { mode: "timed", timerSeconds: Number(s.timerSeconds) };
+  }
+  return { mode: "classic", timerSeconds: 20 };
+}
+
+// Quick match only pairs players who picked the same mode and timer.
+function queueKey(s: GameSettings): string {
+  return s.mode === "timed" ? `timed:${s.timerSeconds}` : "classic";
 }
 
 const httpServer = http.createServer((_req, res) => {
@@ -39,10 +67,11 @@ const sessions = new Map<string, { game: Game; playerId: PlayerId }>();
 // socket → session info
 const sockets  = new Map<WebSocket, { game: Game; playerId: PlayerId }>();
 
-let waiting: { ws: WebSocket; name: string; preferredSide: PlayerId; colors?: Record<string, string> } | null = null;
+// queue key (mode + timer) → player waiting for a quick match
+const waiting = new Map<string, Waiting>();
 
 // code → private lobby creator
-const privateLobbies = new Map<string, { ws: WebSocket; name: string; preferredSide: PlayerId; colors?: Record<string, string> }>();
+const privateLobbies = new Map<string, Waiting>();
 
 function generateCode(): string {
   return crypto.randomBytes(3).toString("hex").toUpperCase(); // e.g. "A3F2C1"
@@ -56,6 +85,35 @@ function send(ws: WebSocket | null, payload: object): void {
 
 function other(side: PlayerId): PlayerId {
   return side === "A" ? "B" : "A";
+}
+
+// Pair a waiting player with a newcomer. The waiting player's side and
+// settings win; both clients are told the settings so they run the same game.
+function startGame(host: Waiting, ws: WebSocket, name: string, colors?: Record<string, string>): Game {
+  const gameId = crypto.randomUUID();
+  const tokenA = crypto.randomUUID();
+  const tokenB = crypto.randomUUID();
+  const sideA: PlayerId = host.preferredSide;
+  const sideB: PlayerId = other(sideA);
+
+  const game: Game = {
+    id: gameId,
+    players: {
+      [sideA]: { token: tokenA, name: host.name, ws: host.ws, disconnectTimer: null },
+      [sideB]: { token: tokenB, name,             ws,          disconnectTimer: null },
+    } as Record<PlayerId, PlayerSlot>,
+    settings: host.settings,
+    state: null,
+  };
+
+  sessions.set(tokenA, { game, playerId: sideA });
+  sessions.set(tokenB, { game, playerId: sideB });
+  sockets.set(host.ws, { game, playerId: sideA });
+  sockets.set(ws,      { game, playerId: sideB });
+
+  send(host.ws, { type: "start", playerId: sideA, opponentName: name,      token: tokenA, opponentColors: colors,      settings: game.settings });
+  send(ws,      { type: "start", playerId: sideB, opponentName: host.name, token: tokenB, opponentColors: host.colors, settings: game.settings });
+  return game;
 }
 
 wss.on("connection", (ws) => {
@@ -99,6 +157,7 @@ wss.on("connection", (ws) => {
         playerId,
         opponentName: partnerSlot.name,
         state: game.state ?? null,
+        settings: game.settings,
       });
       send(partnerSlot.ws, { type: "opponent_reconnected" });
       console.log(`${slot.name} rejoined game ${game.id}`);
@@ -107,37 +166,17 @@ wss.on("connection", (ws) => {
 
     // ── New join ─────────────────────────────────────────────────────────────
     if (msg.type === "join") {
-      if (!waiting) {
-        waiting = { ws, name: msg.name, preferredSide: msg.preferredSide, colors: msg.colors };
+      const settings = normalizeSettings(msg.settings);
+      const key = queueKey(settings);
+      const host = waiting.get(key);
+      if (!host) {
+        waiting.set(key, { ws, name: msg.name, preferredSide: msg.preferredSide, colors: msg.colors, settings });
         send(ws, { type: "waiting" });
-        console.log(`${msg.name} is waiting for an opponent`);
+        console.log(`${msg.name} is waiting for an opponent [${key}]`);
       } else {
-        const { ws: partnerWs, name: partnerName, preferredSide: partnerPref, colors: partnerColors } = waiting;
-        waiting = null;
-
-        const gameId   = crypto.randomUUID();
-        const tokenA   = crypto.randomUUID();
-        const tokenB   = crypto.randomUUID();
-        const sideA: PlayerId = partnerPref;
-        const sideB: PlayerId = other(sideA);
-
-        const game: Game = {
-          id: gameId,
-          players: {
-            [sideA]: { token: tokenA, name: partnerName, ws: partnerWs, disconnectTimer: null },
-            [sideB]: { token: tokenB, name: msg.name,    ws,            disconnectTimer: null },
-          } as Record<PlayerId, PlayerSlot>,
-          state: null,
-        };
-
-        sessions.set(tokenA, { game, playerId: sideA });
-        sessions.set(tokenB, { game, playerId: sideB });
-        sockets.set(partnerWs, { game, playerId: sideA });
-        sockets.set(ws,        { game, playerId: sideB });
-
-        send(partnerWs, { type: "start", playerId: sideA, opponentName: msg.name,    token: tokenA, opponentColors: msg.colors });
-        send(ws,        { type: "start", playerId: sideB, opponentName: partnerName, token: tokenB, opponentColors: partnerColors });
-        console.log(`Paired: ${partnerName} (${sideA}) vs ${msg.name} (${sideB}) [${gameId}]`);
+        waiting.delete(key);
+        const game = startGame(host, ws, msg.name, msg.colors);
+        console.log(`Paired: ${host.name} vs ${msg.name} [${key}] [${game.id}]`);
       }
       return;
     }
@@ -145,9 +184,10 @@ wss.on("connection", (ws) => {
     // ── Create private lobby ─────────────────────────────────────────────────
     if (msg.type === "create_lobby") {
       const code = generateCode();
-      privateLobbies.set(code, { ws, name: msg.name, preferredSide: msg.preferredSide, colors: msg.colors });
+      const settings = normalizeSettings(msg.settings);
+      privateLobbies.set(code, { ws, name: msg.name, preferredSide: msg.preferredSide, colors: msg.colors, settings });
       send(ws, { type: "lobby_created", code });
-      console.log(`${msg.name} created private lobby [${code}]`);
+      console.log(`${msg.name} created private lobby [${code}] [${queueKey(settings)}]`);
       return;
     }
 
@@ -161,30 +201,9 @@ wss.on("connection", (ws) => {
       }
       privateLobbies.delete(code);
 
-      const { ws: partnerWs, name: partnerName, preferredSide: partnerPref, colors: partnerColors } = lobby;
-      const gameId = crypto.randomUUID();
-      const tokenA = crypto.randomUUID();
-      const tokenB = crypto.randomUUID();
-      const sideA: PlayerId = partnerPref;
-      const sideB: PlayerId = other(sideA);
-
-      const game: Game = {
-        id: gameId,
-        players: {
-          [sideA]: { token: tokenA, name: partnerName, ws: partnerWs, disconnectTimer: null },
-          [sideB]: { token: tokenB, name: msg.name,    ws,            disconnectTimer: null },
-        } as Record<PlayerId, PlayerSlot>,
-        state: null,
-      };
-
-      sessions.set(tokenA, { game, playerId: sideA });
-      sessions.set(tokenB, { game, playerId: sideB });
-      sockets.set(partnerWs, { game, playerId: sideA });
-      sockets.set(ws,        { game, playerId: sideB });
-
-      send(partnerWs, { type: "start", playerId: sideA, opponentName: msg.name,    token: tokenA, opponentColors: msg.colors });
-      send(ws,        { type: "start", playerId: sideB, opponentName: partnerName, token: tokenB, opponentColors: partnerColors });
-      console.log(`Private game: ${partnerName} (${sideA}) vs ${msg.name} (${sideB}) [${gameId}]`);
+      // The joiner plays with the creator's settings, whatever they picked.
+      const game = startGame(lobby, ws, msg.name, msg.colors);
+      console.log(`Private game: ${lobby.name} vs ${msg.name} [${queueKey(game.settings)}] [${game.id}]`);
       return;
     }
 
@@ -201,7 +220,9 @@ wss.on("connection", (ws) => {
   ws.on("close", () => {
     console.log(`Client disconnected (${wss.clients.size} remaining)`);
 
-    if (waiting?.ws === ws) { waiting = null; return; }
+    for (const [key, w] of waiting) {
+      if (w.ws === ws) { waiting.delete(key); return; }
+    }
 
     for (const [code, lobby] of privateLobbies) {
       if (lobby.ws === ws) { privateLobbies.delete(code); return; }

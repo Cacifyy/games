@@ -196,6 +196,8 @@ const Blokus: React.FC = () => {
   const [lobbyStatus, setLobbyStatus] = useState<"idle" | "waiting">("idle");
   const [gameSettings, setGameSettings] = useState<GameSettings>({ mode: "classic", timerSeconds: 20 });
   const [turnTimeLeft, setTurnTimeLeft] = useState<number | null>(null);
+  // What this player picked in the lobby, to spot when the server overrides it.
+  const requestedSettingsRef = useRef<GameSettings>(gameSettings);
 
   useEffect(() => {
     return () => { socketRef.current?.close(); };
@@ -336,13 +338,27 @@ const Blokus: React.FC = () => {
             setCustomColors((prev) => ({ ...prev, ...opponentOverrides }));
           }
         }
+        // Play with the settings the server chose. In a private game these are
+        // the creator's, which may differ from what this player picked.
+        let startMessage = "";
+        if (event.settings) {
+          const s = event.settings;
+          const asked = requestedSettingsRef.current;
+          if (s.mode !== asked.mode || (s.mode === "timed" && s.timerSeconds !== asked.timerSeconds)) {
+            startMessage = s.mode === "timed"
+              ? `Your opponent set this game to Timed (${s.timerSeconds}s per move).`
+              : "Your opponent set this game to Classic (no time limit).";
+          }
+          setGameSettings(s);
+        }
         setGameStarted(true);
         setLobbyStatus("idle");
         setRematchWaiting(false);
-        setMessage("");
+        setMessage(startMessage);
       } else if (event.type === "rejoined") {
         setMyPlayerId(event.playerId as PlayerId);
         setOpponentName(event.opponentName);
+        if (event.settings) setGameSettings(event.settings);
         if (event.state) setState(deserializeState(event.state));
         setGameStarted(true);
         setLobbyStatus("idle");
@@ -373,16 +389,18 @@ const Blokus: React.FC = () => {
   function handleFindGame(name: string, preferredSide: "A" | "B", settings: GameSettings) {
     setMyName(name);
     setGameSettings(settings);
+    requestedSettingsRef.current = settings;
     setLobbyStatus("waiting");
     const socket = new BlokusSocket();
     socketRef.current = socket;
     makeSocketHandlers(socket);
-    socket.connect(wsUrl(), name, preferredSide, { ...DEFAULT_COLOR_HEX, ...customColors });
+    socket.connect(wsUrl(), name, preferredSide, settings, { ...DEFAULT_COLOR_HEX, ...customColors });
   }
 
   function handleCreateLobby(name: string, preferredSide: "A" | "B", settings: GameSettings) {
     setMyName(name);
     setGameSettings(settings);
+    requestedSettingsRef.current = settings;
     setLobbyStatus("waiting");
     setLobbyCode(null);
     setLobbyError(null);
@@ -396,12 +414,13 @@ const Blokus: React.FC = () => {
         socket.onEvent!(event);
       }
     };
-    socket.createLobby(wsUrl(), name, preferredSide, { ...DEFAULT_COLOR_HEX, ...customColors });
+    socket.createLobby(wsUrl(), name, preferredSide, settings, { ...DEFAULT_COLOR_HEX, ...customColors });
   }
 
   function handleJoinLobby(name: string, code: string, settings: GameSettings) {
     setMyName(name);
     setGameSettings(settings);
+    requestedSettingsRef.current = settings;
     setLobbyStatus("waiting");
     setLobbyCode(null);
     setLobbyError(null);
