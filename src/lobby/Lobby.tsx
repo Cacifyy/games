@@ -39,10 +39,9 @@ function ageLabel(since: number, now: number): string {
 
 // -------------------- Saved choices --------------------
 
-type TimeChoice = "untimed" | "15" | "20" | "25" | "30" | "custom";
+type TimeChoice = "untimed" | "20" | "25" | "30" | "custom";
 const PRESETS: { id: TimeChoice; label: string }[] = [
   { id: "untimed", label: "∞" },
-  { id: "15", label: "15S" },
   { id: "20", label: "20S" },
   { id: "25", label: "25S" },
   { id: "30", label: "30S" },

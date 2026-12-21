@@ -274,12 +274,12 @@ test("colorNames: defaults get plain names", () => {
 });
 
 test("colorNames: shades of a colour are just that colour", () => {
-  const n = colorNames({ 1: "#7f1d1d", 2: "#fde047", 3: "#e11d48", 4: "#0ea5e9" });
+  const n = colorNames({ 1: "#731014", 2: "#e8c67c", 3: "#de3955", 4: "#2ea3e0" });
   assert.deepEqual(n, { 1: "Red", 2: "Yellow", 3: "Pink", 4: "Blue" });
 });
 
 test("colorNames: two colours with the same plain name keep fuller names", () => {
-  const n = colorNames({ 1: "#2563eb", 2: "#eab308", 3: "#dc2626", 4: "#0ea5e9" });
+  const n = colorNames({ 1: "#2563eb", 2: "#eab308", 3: "#dc2626", 4: "#2ea3e0" });
   assert.equal(n[1], "Blue");
   assert.equal(n[4], "Bright Sky Blue");
   assert.equal(n[3], "Red");
