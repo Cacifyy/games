@@ -12,7 +12,7 @@ export type GameColors = { A: ColorPick | null; B: ColorPick | null };
 // `settings` is what the server decided this game uses; both players get the same.
 export type ServerEvent =
   | { type: "waiting";             code: string }
-  | { type: "start";               playerId: PlayerId; opponentName: string; token: string; colors?: GameColors; settings?: GameSettings }
+  | { type: "start";               playerId: PlayerId; opponentName: string; token: string; colors?: GameColors; settings?: GameSettings; rematch?: boolean }
   | { type: "rejoined";            playerId: PlayerId; opponentName: string; state: SerializedState | null; settings?: GameSettings; colors?: GameColors }
   | { type: "state";               state: SerializedState }
   | { type: "opponent_disconnected" }
@@ -20,7 +20,9 @@ export type ServerEvent =
   | { type: "game_abandoned" }
   | { type: "reconnecting" }       // emitted locally by the socket class
   | { type: "lobby_created";       code: string }
-  | { type: "lobby_not_found" };
+  | { type: "lobby_not_found" }
+  | { type: "rematch_requested" }  // the opponent wants another game
+  | { type: "rematch_declined" };  // the opponent said no or has gone
 
 const SESSION_KEY = "blokus_token";
 const MAX_RETRIES = 20;   // 20 × 3s = 60s total retry window
@@ -61,6 +63,16 @@ export class BlokusSocket {
 
   sendMove(state: SerializedState): void {
     this._send({ type: "move", state });
+  }
+
+  /** Ask for another game with the same opponent. Starts when both ask. */
+  requestRematch(): void {
+    this._send({ type: "rematch" });
+  }
+
+  /** Tell the opponent we're not playing again (e.g. heading to the lobby). */
+  declineRematch(): void {
+    this._send({ type: "rematch_decline" });
   }
 
   /** Call on intentional close (reset, unmount). Clears session so no auto-retry. */

@@ -56,15 +56,18 @@ export const linkButton: React.CSSProperties = {
   cursor: "pointer",
 };
 
+// Evening version of the sky, used after a loss.
+const DUSK = { sky: "#5D63C6", band1: "#7E74CC", band2: "#9A7FC7", band3: "#C98FB4", cloud1: "#7C82D8", cloud2: "#8F86D6" };
+
 /** The sky background with horizon bands and drifting block "clouds". */
-export const Sky: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+export const Sky: React.FC<{ children: React.ReactNode; dusk?: boolean }> = ({ children, dusk }) => (
   <div
     style={{
       position: "relative",
       overflow: "hidden",
       minHeight: "100vh",
-      background: SKY.sky,
-      color: SKY.ink,
+      background: dusk ? DUSK.sky : SKY.sky,
+      color: dusk ? SKY.cream : SKY.ink,
       fontFamily: BODY,
       fontSize: 14,
     }}
@@ -75,11 +78,11 @@ export const Sky: React.FC<{ children: React.ReactNode }> = ({ children }) => (
       .bib-root input::placeholder { color: #9A91CF }
       .bib-root button:focus-visible, .bib-root input:focus-visible { outline: 3px solid ${SKY.cream}; outline-offset: 2px }
     `}</style>
-    <div aria-hidden style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 300, background: SKY.band1 }} />
-    <div aria-hidden style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 190, background: SKY.band2 }} />
-    <div aria-hidden style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 90, background: SKY.band3 }} />
-    <Cloud left="3%" top={110} cell={34} color="#B3B6F6" cols={3} cells={[1, 1, 1, 0, 1, 0]} seconds={9} />
-    <Cloud right="3%" top={70} cell={28} color="#F1B9D3" cols={2} cells={[1, 0, 1, 1, 1, 0]} seconds={11} reverse />
+    <div aria-hidden style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 300, background: dusk ? DUSK.band1 : SKY.band1 }} />
+    <div aria-hidden style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 190, background: dusk ? DUSK.band2 : SKY.band2 }} />
+    <div aria-hidden style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 90, background: dusk ? DUSK.band3 : SKY.band3 }} />
+    <Cloud left="3%" top={110} cell={34} color={dusk ? DUSK.cloud1 : "#B3B6F6"} cols={3} cells={[1, 1, 1, 0, 1, 0]} seconds={9} />
+    <Cloud right="3%" top={70} cell={28} color={dusk ? DUSK.cloud2 : "#F1B9D3"} cols={2} cells={[1, 0, 1, 1, 1, 0]} seconds={11} reverse />
     <div className="bib-root" style={{ position: "relative" }}>{children}</div>
   </div>
 );

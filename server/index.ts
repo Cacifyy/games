@@ -18,11 +18,14 @@ interface CreateLobbyMsg  { type: "create_lobby"; name: string; preferredSide: P
 interface JoinLobbyMsg    { type: "join_lobby";   name: string; code: string; colors?: ColorPick }
 // Home screen asks for the live list of open tables.
 interface WatchMsg        { type: "watch" }
+// After a game: ask the same opponent for another (sides swap), or say no.
+interface RematchMsg      { type: "rematch" }
+interface RematchDeclineMsg { type: "rematch_decline" }
 // Sent by a client just before it closes on purpose. Closes can take a few
 // seconds to reach us through Fly's proxy, so this lets us drop the player
 // from the queue straight away instead of pairing someone with them.
 interface LeaveMsg        { type: "leave" }
-type ClientMsg = JoinMsg | RejoinMsg | MoveMsg | CreateLobbyMsg | JoinLobbyMsg | LeaveMsg | WatchMsg;
+type ClientMsg = JoinMsg | RejoinMsg | MoveMsg | CreateLobbyMsg | JoinLobbyMsg | LeaveMsg | WatchMsg | RematchMsg | RematchDeclineMsg;
 
 const PORT = Number(process.env.PORT ?? 3001);
 const GRACE_MS = 60_000; // wait 60s before declaring a player gone
@@ -32,6 +35,7 @@ interface PlayerSlot {
   name: string;
   ws: WebSocket | null;
   colors?: ColorPick;
+  wantsRematch: boolean;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -178,6 +182,10 @@ function parseClientMsg(text: string): ClientMsg | null {
       return { type: "leave" };
     case "watch":
       return { type: "watch" };
+    case "rematch":
+      return { type: "rematch" };
+    case "rematch_decline":
+      return { type: "rematch_decline" };
     default:
       return null;
   }
@@ -211,8 +219,8 @@ function startGame(host: Table, ws: WebSocket, name: string, colors?: ColorPick)
   const game: Game = {
     id: gameId,
     players: {
-      [sideA]: { token: tokenA, name: host.name, ws: host.ws, colors: host.colors, disconnectTimer: null },
-      [sideB]: { token: tokenB, name,             ws,          colors,              disconnectTimer: null },
+      [sideA]: { token: tokenA, name: host.name, ws: host.ws, colors: host.colors, wantsRematch: false, disconnectTimer: null },
+      [sideB]: { token: tokenB, name,             ws,          colors,              wantsRematch: false, disconnectTimer: null },
     } as Record<PlayerId, PlayerSlot>,
     settings: host.settings,
     state: null,
@@ -226,6 +234,35 @@ function startGame(host: Table, ws: WebSocket, name: string, colors?: ColorPick)
   const allColors = colorsOf(game);
   send(host.ws, { type: "start", playerId: sideA, opponentName: name,      token: tokenA, colors: allColors, settings: game.settings });
   send(ws,      { type: "start", playerId: sideB, opponentName: host.name, token: tokenB, colors: allColors, settings: game.settings });
+  return game;
+}
+
+// Both players asked for another game: same settings and colours, sides
+// swapped so the other player moves first. Old tokens stop working.
+function startRematch(old: Game): Game {
+  const prevA = old.players.A;
+  const prevB = old.players.B;
+  const game: Game = {
+    id: crypto.randomUUID(),
+    players: {
+      A: { token: crypto.randomUUID(), name: prevB.name, ws: prevB.ws, colors: prevB.colors, wantsRematch: false, disconnectTimer: null },
+      B: { token: crypto.randomUUID(), name: prevA.name, ws: prevA.ws, colors: prevA.colors, wantsRematch: false, disconnectTimer: null },
+    },
+    settings: old.settings,
+    state: null,
+  };
+  sessions.delete(prevA.token);
+  sessions.delete(prevB.token);
+  const allColors = colorsOf(game);
+  for (const side of ["A", "B"] as PlayerId[]) {
+    const slot = game.players[side];
+    sessions.set(slot.token, { game, playerId: side });
+    if (slot.ws) sockets.set(slot.ws, { game, playerId: side });
+    send(slot.ws, {
+      type: "start", rematch: true, playerId: side, opponentName: game.players[other(side)].name,
+      token: slot.token, colors: allColors, settings: game.settings,
+    });
+  }
   return game;
 }
 
@@ -332,6 +369,34 @@ wss.on("connection", (ws) => {
     if (msg.type === "watch") {
       watchers.add(ws);
       sendTables(ws);
+      return;
+    }
+
+    // ── Rematch ──────────────────────────────────────────────────────────────
+    if (msg.type === "rematch" || msg.type === "rematch_decline") {
+      const session = sockets.get(ws);
+      if (!session) return;
+      const { game, playerId } = session;
+      const slot = game.players[playerId];
+      const partner = game.players[other(playerId)];
+
+      if (msg.type === "rematch_decline") {
+        slot.wantsRematch = false;
+        partner.wantsRematch = false;
+        send(partner.ws, { type: "rematch_declined" });
+        return;
+      }
+      if (!partner.ws || partner.ws.readyState !== WebSocket.OPEN) {
+        send(ws, { type: "rematch_declined" });
+        return;
+      }
+      slot.wantsRematch = true;
+      if (partner.wantsRematch) {
+        const next = startRematch(game);
+        console.log(`Rematch: ${next.players.A.name} vs ${next.players.B.name} [${next.id}]`);
+      } else {
+        send(partner.ws, { type: "rematch_requested" });
+      }
       return;
     }
 

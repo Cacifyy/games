@@ -37,7 +37,8 @@ import {
 } from "./games/blokus/engine";
 import { BlokusSocket, type ServerEvent } from "./socket";
 import { ShapePreview, GameMessage, btn } from "./shared/ui";
-import { LobbyPage, SkyScreen, type WaitingKind } from "./lobby/Lobby";
+import { LobbyPage, type WaitingKind } from "./lobby/Lobby";
+import { GameOverScreen, type Outcome, type RematchState } from "./game/GameOver";
 import { SKY, Sky, display } from "./shared/theme";
 
 function colorLabel(c: ColorId, colorHex: Record<ColorId, string>): string {
@@ -190,7 +191,10 @@ const Blokus: React.FC = () => {
   const [hover, setHover] = useState<{ r: number; c: number } | null>(null);
   const [message, setMessage] = useState<string>("");
   const [gameOverDismissed, setGameOverDismissed] = useState(false);
-  const [rematchWaiting, setRematchWaiting] = useState(false);
+  const [rematch, setRematch] = useState<RematchState>("none");
+  const startedAtRef = useRef<number | null>(null);
+  // Socket handlers are created once, so they read "is the game over?" here.
+  const gameOverRef = useRef(false);
   const [lobbyCode, setLobbyCode] = useState<string | null>(null);
   const [lobbyError, setLobbyError] = useState<string | null>(null);
   const [submitFeedback, setSubmitFeedback] = useState<"illegal" | null>(null);
@@ -219,6 +223,7 @@ const Blokus: React.FC = () => {
     if (disconnectCountdown === null) return;
     if (disconnectCountdown <= 0) {
       setDisconnectCountdown(null);
+      if (gameOverRef.current) { setRematch("gone"); return; }
       setOpponentAbandoned(true);
       setGameOverDismissed(false);
       return;
@@ -234,6 +239,7 @@ const Blokus: React.FC = () => {
   }, [message]);
 
   const gameOver = isGameOver(state);
+  gameOverRef.current = gameOver;
 
   const currentPlayer = PLAYER_FOR_COLOR[state.current];
   const isMyTurn = myPlayerId === null || currentPlayer === myPlayerId;
@@ -312,15 +318,26 @@ const Blokus: React.FC = () => {
     socket.onEvent = (event: ServerEvent) => {
       if (event.type === "start") {
         const myId = event.playerId as PlayerId;
+        const colors = resolveColors(event.colors ?? {});
         setMyPlayerId(myId);
         setOpponentName(event.opponentName);
-        setColorHex(resolveColors(event.colors ?? {}));
+        setColorHex(colors);
+        // Fresh board for every game, including rematches on the same socket.
+        setState(makeInitialState());
+        setSelectedPieceId(null);
+        setOrientation(null);
+        setHover(null);
+        setGameOverDismissed(false);
+        setOpponentAbandoned(false);
+        setDisconnectCountdown(null);
+        setRematch("none");
+        startedAtRef.current = Date.now();
         // Play with the settings the server chose. In a private game these are
         // the creator's, which may differ from what this player picked.
         let startMessage = "";
         if (event.settings) {
           const s = event.settings;
-          const asked = requestedSettingsRef.current;
+          const asked = event.rematch ? null : requestedSettingsRef.current;
           if (asked && (s.mode !== asked.mode || (s.mode === "timed" && s.timerSeconds !== asked.timerSeconds))) {
             startMessage = s.mode === "timed"
               ? `Your opponent set this game to Timed (${s.timerSeconds}s per move).`
@@ -328,9 +345,13 @@ const Blokus: React.FC = () => {
           }
           setGameSettings(s);
         }
+        if (event.rematch) {
+          const n = colorNames(colors);
+          const [c1, c2] = COLORS_FOR[myId];
+          startMessage = `Rematch! You're ${n[c1]} and ${n[c2]} this time${myId === "A" ? ", and you go first" : ""}.`;
+        }
         setGameStarted(true);
         setLobbyStatus("idle");
-        setRematchWaiting(false);
         setMessage(startMessage);
       } else if (event.type === "rejoined") {
         setMyPlayerId(event.playerId as PlayerId);
@@ -340,7 +361,6 @@ const Blokus: React.FC = () => {
         if (event.state) setState(deserializeState(event.state));
         setGameStarted(true);
         setLobbyStatus("idle");
-        setRematchWaiting(false);
         setMessage("Reconnected!");
       } else if (event.type === "waiting") {
         setLobbyCode(event.code);
@@ -350,13 +370,24 @@ const Blokus: React.FC = () => {
         setMessage("Connection lost — reconnecting…");
       } else if (event.type === "opponent_reconnected") {
         setDisconnectCountdown(null);
-        setMessage("Opponent reconnected!");
+        setRematch((r) => (r === "gone" ? "none" : r));
+        if (!gameOverRef.current) setMessage("Opponent reconnected!");
       } else if (event.type === "opponent_disconnected") {
-        setDisconnectCountdown(60);
+        // After the game, a disconnect just means no rematch; nothing to forfeit.
+        if (gameOverRef.current) setRematch("gone");
+        else setDisconnectCountdown(60);
       } else if (event.type === "game_abandoned") {
         setDisconnectCountdown(null);
-        setOpponentAbandoned(true);
-        setGameOverDismissed(false);
+        if (gameOverRef.current) {
+          setRematch("gone");
+        } else {
+          setOpponentAbandoned(true);
+          setGameOverDismissed(false);
+        }
+      } else if (event.type === "rematch_requested") {
+        setRematch((r) => (r === "asked" ? r : "offered"));
+      } else if (event.type === "rematch_declined") {
+        setRematch("gone");
       }
     };
   }
@@ -422,7 +453,6 @@ const Blokus: React.FC = () => {
     socketRef.current = null;
     setLobbyStatus("idle");
     setLobbyCode(null);
-    setRematchWaiting(false);
   }
 
   function rotateSelected() {
@@ -487,7 +517,7 @@ const Blokus: React.FC = () => {
     setLobbyStatus("idle");
     setGameStarted(false);
     setGameOverDismissed(false);
-    setRematchWaiting(false);
+    setRematch("none");
     setLobbyCode(null);
     setLobbyError(null);
     setDisconnectCountdown(null);
@@ -498,26 +528,30 @@ const Blokus: React.FC = () => {
   }
 
   function handleRematch() {
-    const nextSide: PlayerId = myPlayerId === "A" ? "B" : "A";
+    const socket = socketRef.current;
+    if (!socket) {
+      // Offline (?dev): just start over.
+      setState(makeInitialState());
+      setGameOverDismissed(false);
+      startedAtRef.current = Date.now();
+      return;
+    }
+    socket.requestRematch();
+    setRematch("asked");
+  }
+
+  function handleBackToLobby() {
+    socketRef.current?.declineRematch();
+    resetGame();
+  }
+
+  function handleFindNewGame() {
     const name = myName;
-    socketRef.current?.close();
-    socketRef.current = null;
-    setState(makeInitialState());
-    setSelectedPieceId(null);
-    setOrientation(null);
-    setHover(null);
-    setMessage("");
-    setGameOverDismissed(false);
-    setMyPlayerId(null);
-    setOpponentName("");
-    setGameStarted(false);
-    setRematchWaiting(true);
-    setLobbyCode(null);
-    setLobbyError(null);
-    setDisconnectCountdown(null);
-    setOpponentAbandoned(false);
-    setColorHex(DEFAULT_COLOR_HEX);
-    handleFindGame(name, gameSettings, myPicksRef.current, nextSide);
+    const settings = gameSettings;
+    const picks = myPicksRef.current;
+    socketRef.current?.declineRematch();
+    resetGame();
+    if (name) handleFindGame(name, settings, picks);
   }
 
   const preview = useMemo(() => {
@@ -602,26 +636,14 @@ const Blokus: React.FC = () => {
     return player === myPlayerId ? myName : opponentName;
   };
 
-  let winnerText: string | null = null;
-  if (opponentAbandoned) {
-    winnerText = `${opponentName || "Opponent"} left the game.`;
-  } else if (gameOver) {
-    if (teamA < teamB) winnerText = `${nameFor("A")} wins! ${teamA} to ${teamB}.`;
-    else if (teamB < teamA) winnerText = `${nameFor("B")} wins! ${teamB} to ${teamA}.`;
-    else winnerText = `Tie! Both teams scored ${teamA}.`;
-  }
+  const me: PlayerId = myPlayerId ?? "A";
+  const myTeam = teamScore(state, me);
+  const oppTeam = teamScore(state, me === "A" ? "B" : "A");
+  const outcome: Outcome | null = opponentAbandoned && !gameOver ? "forfeit"
+    : !gameOver ? null
+    : myTeam < oppTeam ? "win" : myTeam > oppTeam ? "lose" : "tie";
 
   if (!gameStarted) {
-    if (rematchWaiting) {
-      return (
-        <SkyScreen
-          title="REMATCH?"
-          text={`Waiting for ${opponentName || "your opponent"} to play again…`}
-          onCancel={() => { cancelWaiting(); resetGame(); }}
-          cancelLabel="CANCEL"
-        />
-      );
-    }
     return (
       <LobbyPage
         status={lobbyStatus}
@@ -725,7 +747,9 @@ const Blokus: React.FC = () => {
             {gameOver && gameOverDismissed && (
               <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
                 <button onClick={() => setGameOverDismissed(false)} style={{ ...btn(), flex: 1 }}>View results</button>
-                <button onClick={handleRematch} style={{ ...btn("warn"), flex: 1 }}>Play again</button>
+                <button onClick={handleRematch} disabled={rematch === "asked" || rematch === "gone"} style={{ ...btn("warn"), flex: 1 }}>
+                  {rematch === "asked" ? "Waiting for rematch…" : rematch === "offered" ? `${opponentName || "Opponent"} wants a rematch!` : "Rematch"}
+                </button>
               </div>
             )}
 
@@ -881,50 +905,23 @@ const Blokus: React.FC = () => {
         </div>
       </div>
 
-      {/* Game-over modal */}
-      {(gameOver || opponentAbandoned) && !gameOverDismissed && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(30,21,70,0.6)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100, padding: 24 }}>
-          <div style={{ ...CARD, boxShadow: `8px 8px 0 ${SKY.panel}`, padding: "36px 32px", maxWidth: 440, width: "100%", textAlign: "center", position: "relative" }}>
-            <button onClick={() => setGameOverDismissed(true)} style={{ position: "absolute", top: 12, right: 14, background: "transparent", border: "none", color: SKY.ink, fontSize: 24, cursor: "pointer", lineHeight: 1, padding: 4 }} aria-label="Close">×</button>
-            <div style={{ fontSize: 56, marginBottom: 12 }}>
-              {opponentAbandoned ? "🚪" : teamA < teamB ? "🏆" : teamB < teamA ? "🏆" : "🤝"}
-            </div>
-            <h2 style={{ ...display(44), margin: "0 0 8px" }}>
-              {opponentAbandoned ? "OPPONENT LEFT" : "GAME OVER"}
-            </h2>
-            <p style={{ margin: "0 0 24px", fontWeight: 700 }}>{winnerText}</p>
-
-            <div style={{ display: "flex", gap: 12, marginBottom: 28 }}>
-              {(["A", "B"] as PlayerId[]).map((player) => {
-                const score = player === "A" ? teamA : teamB;
-                const isWinner = (player === "A" && teamA < teamB) || (player === "B" && teamB < teamA);
-                return (
-                  <div key={player} style={{ flex: 1, minWidth: 0, padding: "14px 12px", borderRadius: 4, border: `2px solid ${isWinner ? SKY.ink : "#E3D6C8"}`, background: isWinner ? "#F7C6DA" : "#fff" }}>
-                    <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{nameFor(player)}</div>
-                    <div style={display(36)}>{score}</div>
-                    <div style={{ fontSize: 11, color: SKY.muted }}>points left</div>
-                    {COLORS_FOR[player].map((c) => (
-                      <div key={c} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 6 }}>
-                        <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12 }}>
-                          <span style={{ width: 10, height: 10, background: COLOR_HEX[c], border: `1px solid ${SKY.ink}`, display: "inline-block" }} />
-                          {colorLabel(c, COLOR_HEX)}
-                        </span>
-                        <span style={{ fontSize: 12, color: SKY.muted }}>{colorScore(state, c)}</span>
-                      </div>
-                    ))}
-                  </div>
-                );
-              })}
-            </div>
-
-            <button
-              onClick={handleRematch}
-              style={{ ...display(24), width: "100%", height: 58, borderRadius: 4, border: `2px solid ${SKY.ink}`, background: SKY.pink, color: SKY.ink, cursor: "pointer", boxShadow: `0 4px 0 ${SKY.ink}` }}
-            >
-              PLAY AGAIN
-            </button>
-          </div>
-        </div>
+      {outcome && !gameOverDismissed && (
+        <GameOverScreen
+          outcome={outcome}
+          state={state}
+          me={me}
+          myName={myPlayerId ? myName : "Player A"}
+          oppName={myPlayerId ? opponentName : "Player B"}
+          colorHex={COLOR_HEX}
+          names={colorNames(COLOR_HEX)}
+          flipBoard={myPlayerId === "B"}
+          startedAt={startedAtRef.current}
+          rematch={rematch}
+          onRematch={handleRematch}
+          onFindNew={handleFindNewGame}
+          onBackToLobby={handleBackToLobby}
+          onViewBoard={() => setGameOverDismissed(true)}
+        />
       )}
     </Sky>
   );
