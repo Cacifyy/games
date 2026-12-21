@@ -135,7 +135,7 @@ export const GameOverScreen: React.FC<{
   const dusk = outcome === "lose";
 
   // ── Rematch controls, shared by every ending ────────────────────────────
-  const rematchLabel = outcome === "lose" ? "RUN IT BACK" : outcome === "tie" ? "TIEBREAKER REMATCH" : "REMATCH";
+  const rematchLabel = outcome === "lose" ? "DOUBLE OR NOTHING" : outcome === "tie" ? "SETTLE THE DRAW" : "REMATCH";
   const status = rematch === "offered"
     ? { dot: "#3FA25E", ring: "#CDEFD8", text: `${oppLabel} wants a rematch` }
     : rematch === "gone"
