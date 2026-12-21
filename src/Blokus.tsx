@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   type ColorId,
   type PlayerId,
-  type Board,
   type Shape,
   type GameState,
   type GameSettings,
@@ -22,11 +21,16 @@ import {
   flipH,
   shapeCells,
   validatePlacement,
-  hasAnyLegalMove,
   colorScore,
   teamScore,
   makeInitialState,
-  nextColor,
+  isFirstMove,
+  isActive,
+  isGameOver,
+  placePiece,
+  skipTurn as skipTurnRule,
+  resign,
+  autoStep,
   serializeState,
   deserializeState,
 } from "./games/blokus/engine";
@@ -221,17 +225,7 @@ const Blokus: React.FC = () => {
     return () => clearTimeout(t);
   }, [message]);
 
-  const isFirstMoveFor: Record<ColorId, boolean> = {
-    1: !state.history.some((h) => h.color === 1),
-    2: !state.history.some((h) => h.color === 2),
-    3: !state.history.some((h) => h.color === 3),
-    4: !state.history.some((h) => h.color === 4),
-  };
-
-  const allDone =
-    COLOR_ORDER.every((c) => state.passed[c] || state.finished[c]) ||
-    state.consecutivePasses >= 4;
-  const gameOver = allDone;
+  const gameOver = isGameOver(state);
 
   const currentPlayer = PLAYER_FOR_COLOR[state.current];
   const isMyTurn = myPlayerId === null || currentPlayer === myPlayerId;
@@ -246,7 +240,7 @@ const Blokus: React.FC = () => {
     const idx = COLOR_ORDER.indexOf(state.current);
     for (let i = 1; i <= 4; i++) {
       const c = COLOR_ORDER[(idx + i) % 4] as ColorId;
-      if (mine.includes(c) && !state.passed[c] && !state.finished[c]) return c;
+      if (mine.includes(c) && isActive(state, c)) return c;
     }
     return null;
   }, [myPlayerId, state.current, state.passed, state.finished]);
@@ -259,30 +253,20 @@ const Blokus: React.FC = () => {
     }
   }, [selectedPieceId]);
 
+  // Moves the game makes by itself (skipping colours that are out, knocking
+  // out a colour with no legal move). Runs on both clients; the rules are
+  // deterministic so they agree without sending anything.
   useEffect(() => {
-    if (gameOver) return;
-    const c = state.current;
-
-    if (state.remaining[c].size === 0 || state.passed[c]) {
-      const t = setTimeout(() => {
-        setState((s) => ({ ...s, current: nextColor(s.current) }));
-      }, 250);
-      return () => clearTimeout(t);
+    const step = autoStep(state);
+    if (!step) return;
+    if (step.kind === "knockout") {
+      setMessage(`${colorLabel(step.color, COLOR_HEX)} has no legal moves and is out for the rest of the game.`);
     }
-
-    const canMove = hasAnyLegalMove(state.board, c, state.remaining[c], isFirstMoveFor[c]);
-    if (!canMove) {
-      setMessage(`${colorLabel(c, COLOR_HEX)} has no legal moves and is out for the rest of the game.`);
-      const t = setTimeout(() => {
-        setState((s) => ({
-          ...s,
-          passed: { ...s.passed, [c]: true },
-          current: nextColor(s.current),
-          consecutivePasses: s.consecutivePasses + 1,
-        }));
-      }, 800);
-      return () => clearTimeout(t);
-    }
+    const t = setTimeout(() => {
+      // Recompute on the latest state in case it changed while we waited.
+      setState((s) => autoStep(s)?.state ?? s);
+    }, step.kind === "knockout" ? 800 : 250);
+    return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.current, state.board, gameOver]);
 
@@ -306,11 +290,7 @@ const Blokus: React.FC = () => {
     if (!isMyTurnRef.current) return;
     const c = currentColorRef.current;
     setState((prev) => {
-      const newState: GameState = {
-        ...prev,
-        current: nextColor(prev.current),
-        consecutivePasses: prev.consecutivePasses + 1,
-      };
+      const newState = skipTurnRule(prev);
       socketRef.current?.sendMove(serializeState(newState));
       return newState;
     });
@@ -449,45 +429,15 @@ const Blokus: React.FC = () => {
 
   function tryPlaceAt(r: number, c: number) {
     if (gameOver || !isMyTurn || !selectedPieceId || !orientation) return;
-    const color = state.current;
-    if (!state.remaining[color].has(selectedPieceId)) return;
 
-    const v = validatePlacement(state.board, color, orientation, r, c, isFirstMoveFor[color]);
-    if (!v.ok) {
+    const result = placePiece(state, selectedPieceId, orientation, r, c);
+    if (!result.ok) {
       setMessage("That's illegal!");
       return;
     }
 
-    const newBoard = state.board.map((row) => [...row]) as Board;
-    const placedCells: [number, number][] = [];
-    for (const [dr, dc] of shapeCells(orientation)) {
-      const rr = r + dr;
-      const cc = c + dc;
-      newBoard[rr][cc] = color;
-      placedCells.push([rr, cc]);
-    }
-
-    const newRemaining = { ...state.remaining };
-    newRemaining[color] = new Set(state.remaining[color]);
-    newRemaining[color].delete(selectedPieceId);
-
-    const wasMonomino = selectedPieceId === "I1";
-    const finished = { ...state.finished };
-    if (newRemaining[color].size === 0) finished[color] = true;
-
-    const newState: GameState = {
-      ...state,
-      board: newBoard,
-      remaining: newRemaining,
-      history: [...state.history, { color, pieceId: selectedPieceId, cells: placedCells }],
-      current: nextColor(color),
-      consecutivePasses: 0,
-      finished,
-      lastPlacedWasMonomino: { ...state.lastPlacedWasMonomino, [color]: wasMonomino },
-    };
-
-    setState(newState);
-    socketRef.current?.sendMove(serializeState(newState));
+    setState(result.state);
+    socketRef.current?.sendMove(serializeState(result.state));
     setSelectedPieceId(null);
     setOrientation(null);
     setHover(null);
@@ -497,12 +447,7 @@ const Blokus: React.FC = () => {
   function manualPass() {
     if (gameOver || !isMyTurn) return;
     const c = state.current;
-    const newState: GameState = {
-      ...state,
-      passed: { ...state.passed, [c]: true },
-      current: nextColor(state.current),
-      consecutivePasses: state.consecutivePasses + 1,
-    };
+    const newState = resign(state);
     setState(newState);
     socketRef.current?.sendMove(serializeState(newState));
     setSelectedPieceId(null);
@@ -513,11 +458,7 @@ const Blokus: React.FC = () => {
   function skipTurn() {
     if (gameOver || !isMyTurn) return;
     const c = state.current;
-    const newState: GameState = {
-      ...state,
-      current: nextColor(state.current),
-      consecutivePasses: state.consecutivePasses + 1,
-    };
+    const newState = skipTurnRule(state);
     setState(newState);
     socketRef.current?.sendMove(serializeState(newState));
     setSelectedPieceId(null);
@@ -581,9 +522,9 @@ const Blokus: React.FC = () => {
       if (r < 0 || r >= BOARD_SIZE || c < 0 || c >= BOARD_SIZE) allInBounds = false;
       cells.push([r, c]);
     }
-    const v = validatePlacement(state.board, color, orientation, hover.r, hover.c, isFirstMoveFor[color]);
+    const v = validatePlacement(state.board, color, orientation, hover.r, hover.c, isFirstMove(state, color));
     return { cells, ok: v.ok && allInBounds, color };
-  }, [hover, orientation, selectedPieceId, state, gameOver, isMyTurn, isFirstMoveFor]);
+  }, [hover, orientation, selectedPieceId, state, gameOver, isMyTurn]);
 
   // -------------------- Rendering --------------------
 
@@ -819,7 +760,7 @@ const Blokus: React.FC = () => {
                     <div style={{ height: "100%", width: `${(turnTimeLeft / gameSettings.timerSeconds) * 100}%`, background: turnTimeLeft <= 5 ? "#ef4444" : turnTimeLeft <= 10 ? "#f59e0b" : COLOR_HEX[state.current], borderRadius: 2, transition: "width 1s linear, background 0.3s" }} />
                   </div>
                 )}
-                {isFirstMoveFor[state.current] ? (
+                {isFirstMove(state, state.current) ? (
                   <div style={{ fontSize: 13, color: "#94a3b8" }}>
                     First {colorLabel(state.current, COLOR_HEX)} move: piece must cover corner ({START_SQUARES[state.current][0] + 1}, {START_SQUARES[state.current][1] + 1}).
                   </div>
@@ -852,7 +793,7 @@ const Blokus: React.FC = () => {
                       onClick={() => {
                         if (!hover || !orientation) return;
                         const color = state.current;
-                        const v = validatePlacement(state.board, color, orientation, hover.r, hover.c, isFirstMoveFor[color]);
+                        const v = validatePlacement(state.board, color, orientation, hover.r, hover.c, isFirstMove(state, color));
                         if (v.ok) {
                           tryPlaceAt(hover.r, hover.c);
                           setSubmitFeedback(null);

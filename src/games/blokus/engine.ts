@@ -347,6 +347,128 @@ export function hasAnyLegalMove(
   return false;
 }
 
+// -------------------- Turn rules --------------------
+// Every change to GameState goes through these, so both clients apply the
+// same rules. All are pure: they return a new state and never mutate.
+//
+// consecutivePasses counts turns *skipped* in a row (skip button or timer
+// running out). Anything else that changes the game resets it to 0: placing a
+// piece, resigning, or being knocked out. So "count >= colours still in" means
+// every remaining colour skipped with nothing happening in between.
+
+export function isFirstMove(state: GameState, color: ColorId): boolean {
+  return !state.history.some((h) => h.color === color);
+}
+
+/** Still in the game: hasn't resigned, been knocked out or placed every piece. */
+export function isActive(state: GameState, color: ColorId): boolean {
+  return !state.passed[color] && !state.finished[color];
+}
+
+export function activeColors(state: GameState): ColorId[] {
+  return COLOR_ORDER.filter((c) => isActive(state, c));
+}
+
+/**
+ * The game ends when every colour is out, or when every colour still in has
+ * skipped in a row with nothing else happening (nobody is going to move again).
+ */
+export function isGameOver(state: GameState): boolean {
+  const active = activeColors(state).length;
+  return active === 0 || state.consecutivePasses >= active;
+}
+
+export type MoveResult =
+  | { ok: true; state: GameState }
+  | { ok: false; reason: string };
+
+/** Place a piece for the current colour, with its top-left cell at (r, c). */
+export function placePiece(
+  state: GameState,
+  pieceId: string,
+  shape: Shape,
+  r: number,
+  c: number
+): MoveResult {
+  if (isGameOver(state)) return { ok: false, reason: "The game is over." };
+  const color = state.current;
+  if (!isActive(state, color)) return { ok: false, reason: "This colour is out of the game." };
+  const piece = PIECE_BY_ID[pieceId];
+  if (!piece || !state.remaining[color].has(pieceId))
+    return { ok: false, reason: "That piece has already been played." };
+  if (!allOrientations(piece.shape).some((o) => shapesEqual(o, shape)))
+    return { ok: false, reason: "That shape doesn't match the piece." };
+
+  const v = validatePlacement(state.board, color, shape, r, c, isFirstMove(state, color));
+  if (!v.ok) return { ok: false, reason: v.reason ?? "Illegal placement." };
+
+  const board = state.board.map((row) => [...row]) as Board;
+  const cells: [number, number][] = [];
+  for (const [dr, dc] of shapeCells(shape)) {
+    board[r + dr][c + dc] = color;
+    cells.push([r + dr, c + dc]);
+  }
+
+  const remaining = { ...state.remaining, [color]: new Set(state.remaining[color]) };
+  remaining[color].delete(pieceId);
+
+  return {
+    ok: true,
+    state: {
+      ...state,
+      board,
+      remaining,
+      history: [...state.history, { color, pieceId, cells }],
+      current: nextColor(color),
+      consecutivePasses: 0,
+      finished: { ...state.finished, [color]: remaining[color].size === 0 },
+      lastPlacedWasMonomino: { ...state.lastPlacedWasMonomino, [color]: pieceId === "I1" },
+    },
+  };
+}
+
+/** The current colour gives up this turn only (skip button or timer). */
+export function skipTurn(state: GameState): GameState {
+  return {
+    ...state,
+    current: nextColor(state.current),
+    consecutivePasses: state.consecutivePasses + 1,
+  };
+}
+
+/**
+ * The current colour drops out for the rest of the game. This changes who is
+ * left, so earlier skips no longer count towards ending the game.
+ */
+export function resign(state: GameState): GameState {
+  return {
+    ...state,
+    passed: { ...state.passed, [state.current]: true },
+    current: nextColor(state.current),
+    consecutivePasses: 0,
+  };
+}
+
+export type AutoStep =
+  | { kind: "advance"; state: GameState }                  // colour already out: move on
+  | { kind: "knockout"; color: ColorId; state: GameState }; // no legal move: now out
+
+/**
+ * The move the game makes on its own for the current colour, if any.
+ * Returns null when the game is over or the colour has a move to make.
+ */
+export function autoStep(state: GameState): AutoStep | null {
+  if (isGameOver(state)) return null;
+  const color = state.current;
+  if (!isActive(state, color)) {
+    return { kind: "advance", state: { ...state, current: nextColor(color) } };
+  }
+  if (!hasAnyLegalMove(state.board, color, state.remaining[color], isFirstMove(state, color))) {
+    return { kind: "knockout", color, state: resign(state) };
+  }
+  return null;
+}
+
 // -------------------- Scoring --------------------
 
 export function colorScore(state: GameState, color: ColorId): number {

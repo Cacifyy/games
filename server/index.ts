@@ -64,7 +64,8 @@ const httpServer = http.createServer((_req, res) => {
   res.end("Blokus WS server");
 });
 
-const wss = new WebSocketServer({ server: httpServer });
+// A full game state is a few KB; the ws default limit is 100 MB.
+const wss = new WebSocketServer({ server: httpServer, maxPayload: 256 * 1024 });
 
 // token  → session info
 const sessions = new Map<string, { game: Game; playerId: PlayerId }>();
@@ -89,6 +90,64 @@ function send(ws: WebSocket | null, payload: object): void {
 
 function other(side: PlayerId): PlayerId {
   return side === "A" ? "B" : "A";
+}
+
+// ── Input validation ───────────────────────────────────────────────────────
+// Anyone can send anything, so check shape before trusting a message.
+// Returns null for anything malformed; callers just ignore those.
+
+const MAX_NAME = 40;
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function cleanName(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const name = v.trim().slice(0, MAX_NAME);
+  return name || null;
+}
+
+function cleanSide(v: unknown): PlayerId {
+  return v === "B" ? "B" : "A";
+}
+
+// Colour overrides are relayed to the opponent: keep only short string values.
+function cleanColors(v: unknown): Record<string, string> | undefined {
+  if (!isRecord(v)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, val] of Object.entries(v)) {
+    if (typeof val === "string" && val.length <= 32) out[k] = val;
+  }
+  return out;
+}
+
+function parseClientMsg(text: string): ClientMsg | null {
+  let raw: unknown;
+  try { raw = JSON.parse(text); } catch { return null; }
+  if (!isRecord(raw)) return null;
+
+  switch (raw.type) {
+    case "join":
+    case "create_lobby": {
+      const name = cleanName(raw.name);
+      if (!name) return null;
+      return { type: raw.type, name, preferredSide: cleanSide(raw.preferredSide), colors: cleanColors(raw.colors), settings: raw.settings };
+    }
+    case "join_lobby": {
+      const name = cleanName(raw.name);
+      if (!name || typeof raw.code !== "string") return null;
+      return { type: "join_lobby", name, code: raw.code.slice(0, 16), colors: cleanColors(raw.colors) };
+    }
+    case "rejoin":
+      return typeof raw.token === "string" ? { type: "rejoin", token: raw.token } : null;
+    case "move":
+      return isRecord(raw.state) ? { type: "move", state: raw.state } : null;
+    case "leave":
+      return { type: "leave" };
+    default:
+      return null;
+  }
 }
 
 // Take a socket out of the quick-match queue or private lobbies.
@@ -135,10 +194,8 @@ function startGame(host: Waiting, ws: WebSocket, name: string, colors?: Record<s
 wss.on("connection", (ws) => {
   console.log(`Client connected (${wss.clients.size} total)`);
 
-  ws.on("message", (raw) => {
-    let msg: ClientMsg;
-    try { msg = JSON.parse(raw.toString()) as ClientMsg; }
-    catch { return; }
+  // Handles one message that has already passed parseClientMsg.
+  const handleMessage = (msg: ClientMsg): void => {
 
     // ── Rejoin ──────────────────────────────────────────────────────────────
     if (msg.type === "rejoin") {
@@ -242,6 +299,17 @@ wss.on("connection", (ws) => {
       game.state = msg.state; // persist latest state for reconnectors
       send(game.players[other(playerId)].ws, { type: "state", state: msg.state });
     }
+  };
+
+  ws.on("message", (raw) => {
+    const msg = parseClientMsg(raw.toString());
+    if (!msg) return;
+    // An exception here would otherwise crash the process and lose every game.
+    try {
+      handleMessage(msg);
+    } catch (err) {
+      console.error(`Error handling "${msg.type}" message:`, err);
+    }
   });
 
   ws.on("close", () => {
@@ -272,6 +340,12 @@ wss.on("connection", (ws) => {
     }, GRACE_MS);
 
     console.log(`${slot.name} disconnected — ${GRACE_MS / 1000}s grace period started`);
+  });
+
+  // Bad frames or oversized messages emit "error"; without a listener Node
+  // treats it as uncaught and the process exits. ws closes the socket itself.
+  ws.on("error", (err) => {
+    console.error("Socket error:", err.message);
   });
 });
 
