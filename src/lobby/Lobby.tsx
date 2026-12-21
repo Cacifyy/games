@@ -3,105 +3,8 @@ import type { ColorPick, GameSettings } from "../games/blokus/engine";
 import { DEFAULT_COLOR_HEX, PALETTE, PALETTE_NAMES } from "../games/blokus/engine";
 import { TablesWatcher, type OpenTable } from "../socket";
 
-// -------------------- Theme --------------------
-
-export const SKY = {
-  sky: "#7E88E8",
-  band1: "#A79DEB",
-  band2: "#C4A3E4",
-  band3: "#E7B2D2",
-  cream: "#FFF4E6",
-  ink: "#1E1546",
-  panel: "#3B2F8A",
-  mid: "#6A5FC2",
-  pink: "#E8739A",
-  muted: "#4F4589",
-};
-const DISPLAY = "Anton, Impact, 'Arial Narrow', sans-serif";
-const BODY = "'Space Mono', ui-monospace, Menlo, monospace";
-
-const display = (size: number): React.CSSProperties => ({
-  fontFamily: DISPLAY,
-  fontWeight: 400,
-  fontSize: size,
-  letterSpacing: "0.03em",
-  lineHeight: 1,
-});
-
-const bigButton = (bg: string, fg: string, shadow: string, enabled = true): React.CSSProperties => ({
-  ...display(24),
-  height: 58,
-  padding: "0 20px",
-  border: `2px solid ${SKY.ink}`,
-  borderRadius: 4,
-  background: enabled ? bg : "#9A91CF",
-  color: enabled ? fg : "#5B5394",
-  boxShadow: enabled ? `0 4px 0 ${shadow}` : "none",
-  cursor: enabled ? "pointer" : "not-allowed",
-});
-
-const chip = (selected: boolean): React.CSSProperties => ({
-  border: `2px solid ${selected ? SKY.cream : SKY.mid}`,
-  background: selected ? SKY.cream : "transparent",
-  color: selected ? SKY.ink : SKY.cream,
-  borderRadius: 4,
-  cursor: "pointer",
-});
-
-const linkButton: React.CSSProperties = {
-  background: "none",
-  border: "none",
-  padding: 0,
-  font: "inherit",
-  fontWeight: 700,
-  textDecoration: "underline",
-  cursor: "pointer",
-};
-
-/** The sky background with horizon bands and drifting block "clouds". */
-const Sky: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <div
-    style={{
-      position: "relative",
-      overflow: "hidden",
-      minHeight: "100vh",
-      background: SKY.sky,
-      color: SKY.ink,
-      fontFamily: BODY,
-      fontSize: 14,
-    }}
-  >
-    <style>{`
-      @keyframes bib-drift { from { transform: translateX(0) } to { transform: translateX(24px) } }
-      @media (prefers-reduced-motion: reduce) { .bib-drift { animation: none !important } }
-      .bib-root input::placeholder { color: #9A91CF }
-      .bib-root button:focus-visible, .bib-root input:focus-visible { outline: 3px solid ${SKY.cream}; outline-offset: 2px }
-    `}</style>
-    <div aria-hidden style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 300, background: SKY.band1 }} />
-    <div aria-hidden style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 190, background: SKY.band2 }} />
-    <div aria-hidden style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 90, background: SKY.band3 }} />
-    <Cloud left="3%" top={110} cell={34} color="#B3B6F6" cols={3} cells={[1, 1, 1, 0, 1, 0]} seconds={9} />
-    <Cloud right="3%" top={70} cell={28} color="#F1B9D3" cols={2} cells={[1, 0, 1, 1, 1, 0]} seconds={11} reverse />
-    <div className="bib-root" style={{ position: "relative" }}>{children}</div>
-  </div>
-);
-
-const Cloud: React.FC<{
-  left?: string; right?: string; top: number; cell: number; color: string;
-  cols: number; cells: number[]; seconds: number; reverse?: boolean;
-}> = ({ left, right, top, cell, color, cols, cells, seconds, reverse }) => (
-  <div
-    aria-hidden
-    className="bib-drift"
-    style={{
-      position: "absolute", left, right, top,
-      display: "grid", gridTemplateColumns: `repeat(${cols}, ${cell}px)`, gap: 3,
-      animation: `bib-drift ${seconds}s ease-in-out infinite ${reverse ? "alternate-reverse" : "alternate"}`,
-    }}
-  >
-    {cells.map((on, i) => <span key={i} style={{ height: cell, background: on ? color : "transparent" }} />)}
-  </div>
-);
+import { SKY, BODY, display, bigButton, chip, linkButton, Sky } from "../shared/theme";
+export { SKY };
 
 /** Indigo panel with the dark rail along the top. */
 const Panel: React.FC<{ children: React.ReactNode; style?: React.CSSProperties; label?: string }> = ({ children, style, label }) => (
@@ -210,7 +113,6 @@ export const LobbyPage: React.FC<{
         code={props.lobbyCode}
         settings={props.waitingSettings}
         picks={props.waitingPicks}
-        name={props.myName}
         onCancel={props.onCancel}
       />
     );
@@ -272,11 +174,7 @@ const Home: React.FC<React.ComponentProps<typeof LobbyPage>> = ({
 
   return (
     <Sky>
-      <header style={{ maxWidth: 1040, margin: "0 auto", padding: "22px 24px", display: "flex", justifyContent: "flex-end" }}>
-        <a href="https://en.wikipedia.org/wiki/Blokus#Rules" target="_blank" rel="noreferrer" style={{ color: SKY.ink, fontWeight: 700 }}>How to play</a>
-      </header>
-
-      <main style={{ maxWidth: 1040, margin: "0 auto", padding: "8px clamp(12px, 4vw, 24px) 64px", display: "flex", flexDirection: "column", gap: 32 }}>
+      <main style={{ maxWidth: 1040, margin: "0 auto", padding: "40px clamp(12px, 4vw, 24px) 64px", display: "flex", flexDirection: "column", gap: 32 }}>
         {lobbyError && (
           <div role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "12px 16px", background: SKY.cream, border: `2px solid ${SKY.ink}`, borderLeft: `10px solid #D9483F`, borderRadius: 4, fontWeight: 700 }}>
             {lobbyError}
@@ -298,7 +196,7 @@ const Home: React.FC<React.ComponentProps<typeof LobbyPage>> = ({
                 aria-invalid={needName && !name}
                 aria-describedby={needName && !name ? "bib-name-hint" : undefined}
                 onChange={(e) => { update({ name: e.target.value }); setNeedName(false); }}
-                onKeyDown={(e) => e.key === "Enter" && withName(() => onFindGame(name, settings, picks))}
+                onKeyDown={(e) => e.key === "Enter" && name && onFindGame(name, settings, picks)}
                 style={{ ...display(30), height: 60, padding: "0 16px", border: `2px solid ${needName && !name ? SKY.pink : SKY.ink}`, borderRadius: 4, background: SKY.cream, color: SKY.ink, outline: "none", minWidth: 0 }}
               />
               {needName && !name && (
@@ -306,6 +204,12 @@ const Home: React.FC<React.ComponentProps<typeof LobbyPage>> = ({
               )}
             </div>
 
+            {/* Everything below the name stays greyed out until there is one. */}
+            <fieldset
+              disabled={!name}
+              aria-label="Game options"
+              style={{ border: 0, margin: 0, padding: 0, minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: 22, opacity: name ? 1 : 0.4, transition: "opacity 0.2s" }}
+            >
             <fieldset style={{ border: 0, margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}>
               <legend style={{ padding: 0, marginBottom: 10, fontWeight: 700 }}>Time per move</legend>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(58px, 1fr))", gap: 6 }}>
@@ -400,13 +304,18 @@ const Home: React.FC<React.ComponentProps<typeof LobbyPage>> = ({
             </fieldset>
 
             <div style={{ marginTop: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
-              <button onClick={() => withName(() => onFindGame(name, settings, picks))} style={{ ...bigButton(SKY.pink, SKY.ink, SKY.ink), ...display(26), height: 60 }}>
+              <button disabled={!name} onClick={() => onFindGame(name, settings, picks)} style={{ ...bigButton(SKY.pink, SKY.ink, SKY.ink, !!name), ...display(26), height: 60 }}>
                 ENTER MATCHMAKING
               </button>
-              <button onClick={() => withName(() => onCreateLobby(name, settings, picks))} style={{ ...linkButton, alignSelf: "center", color: SKY.cream, fontSize: 13 }}>
-                Private game instead: get a code for a friend
+              <button
+                disabled={!name}
+                onClick={() => onCreateLobby(name, settings, picks)}
+                style={{ ...display(18), height: 48, border: `2px solid ${name ? SKY.cream : SKY.mid}`, borderRadius: 4, background: "transparent", color: name ? SKY.cream : SKY.mid, cursor: name ? "pointer" : "not-allowed" }}
+              >
+                GENERATE PRIVATE GAME CODE
               </button>
             </div>
+            </fieldset>
           </Panel>
 
           <section aria-label="Join your friend" style={{ flex: "1 1 min(340px, 100%)", minWidth: 0, alignSelf: "flex-start", background: SKY.cream, border: `2px solid ${SKY.ink}`, borderRadius: 6, boxShadow: `6px 6px 0 ${SKY.panel}`, padding: "clamp(16px, 4vw, 26px)", display: "flex", flexDirection: "column", gap: 14 }}>
@@ -436,7 +345,7 @@ const Home: React.FC<React.ComponentProps<typeof LobbyPage>> = ({
             {tables === null ? (
               <p style={{ margin: 0, padding: "14px 16px", color: SKY.muted }}>Looking for open tables…</p>
             ) : tables.length === 0 ? (
-              <p style={{ margin: 0, padding: "14px 16px", color: SKY.muted }}>No one's waiting right now. Enter matchmaking and you'll show up here.</p>
+              <p style={{ margin: 0, padding: "14px 16px", color: SKY.muted }}>No open tables at the moment</p>
             ) : (
               tables.map((t, i) => (
                 <div key={t.code} style={{ display: "flex", alignItems: "center", gap: 16, padding: "10px 16px", borderTop: i ? "1px solid #E3D6C8" : "none", flexWrap: "wrap" }}>
@@ -491,9 +400,8 @@ const Waiting: React.FC<{
   code: string | null;
   settings: GameSettings;
   picks: ColorPick | null;
-  name: string;
   onCancel: () => void;
-}> = ({ kind, code, settings, picks, name, onCancel }) => {
+}> = ({ kind, code, settings, picks, onCancel }) => {
   if (kind === "joining") {
     return <SkyScreen title="JOINING…" text="Connecting you to the table." onCancel={onCancel} cancelLabel="CANCEL" />;
   }
@@ -511,10 +419,7 @@ const Waiting: React.FC<{
 
   return (
     <Sky>
-      <header style={{ maxWidth: 1040, margin: "0 auto", padding: "22px 24px", display: "flex", justifyContent: "flex-end" }}>
-        <span style={{ fontWeight: 700 }}>{name}</span>
-      </header>
-      <main style={{ maxWidth: 620, margin: "0 auto", padding: "32px 24px 120px", display: "flex", flexDirection: "column", alignItems: "center", gap: 24, textAlign: "center" }}>
+      <main style={{ maxWidth: 620, margin: "0 auto", padding: "64px 24px 120px", display: "flex", flexDirection: "column", alignItems: "center", gap: 24, textAlign: "center" }}>
         {kind === "matchmaking" ? (
           <>
             <h1 style={{ ...display(64), fontSize: "clamp(44px, 12vw, 64px)", margin: 0, color: SKY.cream, textShadow: `5px 5px 0 ${SKY.panel}`, lineHeight: 0.95 }}>FINDING YOU AN OPPONENT</h1>

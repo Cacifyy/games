@@ -19,6 +19,7 @@ import {
   isGameOver,
   placePiece,
   resolveColors,
+  colorNames,
   DEFAULT_COLOR_HEX,
   skipTurn,
   resign,
@@ -266,4 +267,20 @@ test("resolveColors: a player's two picks can't clash with each other either", (
   const c = resolveColors({ A: ["#7c3aed", "#7c3aed"] });
   assert.equal(c[1], "#7c3aed");
   assert.equal(c[3], DEFAULT_COLOR_HEX[3]);
+});
+
+test("colorNames: defaults get plain names", () => {
+  assert.deepEqual(colorNames(DEFAULT_COLOR_HEX), { 1: "Blue", 2: "Yellow", 3: "Red", 4: "Green" });
+});
+
+test("colorNames: shades of a colour are just that colour", () => {
+  const n = colorNames({ 1: "#7f1d1d", 2: "#fde047", 3: "#e11d48", 4: "#0ea5e9" });
+  assert.deepEqual(n, { 1: "Red", 2: "Yellow", 3: "Pink", 4: "Blue" });
+});
+
+test("colorNames: two colours with the same plain name keep fuller names", () => {
+  const n = colorNames({ 1: "#2563eb", 2: "#eab308", 3: "#dc2626", 4: "#0ea5e9" });
+  assert.equal(n[1], "Blue");
+  assert.equal(n[4], "Bright Sky Blue");
+  assert.equal(n[3], "Red");
 });

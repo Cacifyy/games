@@ -8,8 +8,7 @@ import {
   BOARD_SIZE,
   COLOR_ORDER,
   START_SQUARES,
-  COLOR_NAME,
-  PALETTE_NAMES,
+  colorNames,
   DEFAULT_COLOR_HEX,
   DEFAULT_COLOR_LIGHT,
   COLORS_FOR,
@@ -39,10 +38,19 @@ import {
 import { BlokusSocket, type ServerEvent } from "./socket";
 import { ShapePreview, GameMessage, btn } from "./shared/ui";
 import { LobbyPage, SkyScreen, type WaitingKind } from "./lobby/Lobby";
+import { SKY, Sky, display } from "./shared/theme";
 
 function colorLabel(c: ColorId, colorHex: Record<ColorId, string>): string {
-  return PALETTE_NAMES[colorHex[c]] ?? COLOR_NAME[c];
+  return colorNames(colorHex)[c];
 }
+
+const CARD: React.CSSProperties = {
+  background: SKY.cream,
+  color: SKY.ink,
+  border: `2px solid ${SKY.ink}`,
+  borderRadius: 6,
+  boxShadow: `4px 4px 0 ${SKY.panel}`,
+};
 
 // -------------------- Subcomponents --------------------
 
@@ -62,19 +70,21 @@ const ScorePanel: React.FC<{
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
-        padding: "4px 8px",
-        background: state.current === c ? colorLight[c] : "rgba(255,255,255,0.08)",
-        border: `1px solid ${colorHex[c]}`,
+        flexWrap: "wrap",
+        gap: "2px 8px",
+        padding: "5px 8px",
+        background: state.current === c && !gameOver ? colorLight[c] : "#fff",
+        border: `2px solid ${state.current === c && !gameOver ? colorHex[c] : "#E3D6C8"}`,
         borderRadius: 4,
         marginBottom: 4,
-        opacity: state.passed[c] ? 0.6 : 1,
-        color: state.current === c ? "#0d1117" : "#f8fafc",
+        opacity: state.passed[c] ? 0.55 : 1,
+        color: SKY.ink,
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ display: "inline-block", width: 12, height: 12, background: colorHex[c], borderRadius: 2 }} />
+        <span style={{ display: "inline-block", width: 14, height: 14, background: colorHex[c], border: `2px solid ${SKY.ink}` }} />
         <strong>{colorLabel(c, colorHex)}</strong>
-        {state.passed[c] && <span style={{ fontSize: 11, color: "#94a3b8" }}>(out)</span>}
+        {state.passed[c] && <span style={{ fontSize: 11, color: SKY.muted }}>(out)</span>}
         {state.finished[c] && <span style={{ fontSize: 11, color: "#16a34a" }}>(done!)</span>}
       </div>
       <div style={{ fontSize: 12, whiteSpace: "nowrap" }}>
@@ -90,15 +100,12 @@ const ScorePanel: React.FC<{
       style={{
         flex: 1,
         minWidth: 0,
-        padding: 8,
-        border: "1px solid rgba(255,255,255,0.12)",
-        borderRadius: 6,
-        background: "rgba(255,255,255,0.06)",
-        backdropFilter: "blur(8px)",
+        padding: 10,
+        ...CARD,
       }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-        <strong style={{ fontSize: 13 }}>{nameFor(player)}</strong>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8, gap: 8 }}>
+        <strong style={{ ...display(20), whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{nameFor(player)}</strong>
         {gameOver && <span>Total: {total}</span>}
       </div>
       {COLORS_FOR[player].map(colorRow)}
@@ -138,9 +145,9 @@ const PieceTray: React.FC<{
               onClick={() => onPick(p.id)}
               style={{
                 padding: 3,
-                border: selected ? `2px solid ${colorHex[color]}` : "1px solid rgba(255,255,255,0.12)",
-                background: available ? "rgba(255,255,255,0.08)" : "rgba(255,255,255,0.03)",
-                opacity: available ? 1 : 0.4,
+                border: selected ? `2px solid ${SKY.ink}` : "2px solid #E3D6C8",
+                background: selected ? colorHex[color] + "33" : available ? "#fff" : "transparent",
+                opacity: available ? 1 : 0.35,
                 borderRadius: 4,
                 cursor: available && !disabled ? "pointer" : "not-allowed",
                 display: "flex",
@@ -635,22 +642,14 @@ const Blokus: React.FC = () => {
   }
 
   return (
-    <div
-      style={{
-        fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif",
-        padding: 24,
-        color: "#f8fafc",
-        background: "linear-gradient(135deg, #0d1117 0%, #1f0d14 50%, #0d1117 100%)",
-        minHeight: "100vh",
-        boxSizing: "border-box",
-      }}
-    >
-      <div style={{ maxWidth: 1600, margin: "0 auto" }}>
+    <Sky>
+      <style>{`.bib-game button:disabled { opacity: 0.45; cursor: not-allowed }`}</style>
+      <div className="bib-game" style={{ maxWidth: 1600, margin: "0 auto", padding: isMobile ? 12 : 24 }}>
         <div style={{ display: "flex", gap: 20, alignItems: "flex-start", flexDirection: isMobile ? "column" : "row" }}>
 
           {/* Board */}
           <div style={isMobile ? { display: "flex", justifyContent: "center", width: "100%" } : undefined}>
-            <div style={{ display: "inline-block", padding: 4, background: "#0d1117", borderRadius: 8, boxShadow: "0 0 40px rgba(16, 185, 129, 0.25), 0 8px 32px rgba(0,0,0,0.6)" }}>
+            <div style={{ display: "inline-block", padding: 6, background: SKY.ink, borderRadius: 6, boxShadow: `6px 6px 0 ${SKY.panel}` }}>
               <div
                 ref={boardGridRef}
                 style={{
@@ -658,7 +657,7 @@ const Blokus: React.FC = () => {
                   gridTemplateColumns: `repeat(${BOARD_SIZE}, ${cellSize}px)`,
                   gridTemplateRows: `repeat(${BOARD_SIZE}, ${cellSize}px)`,
                   gap: 1,
-                  background: "#161b22",
+                  background: "#CFC7EE",
                   transform: myPlayerId === "B" ? "rotate(180deg)" : undefined,
                 }}
                 onMouseLeave={() => setHover(null)}
@@ -675,7 +674,7 @@ const Blokus: React.FC = () => {
                         .map((k) => Number(k) as ColorId)
                         .find((col) => START_SQUARES[col][0] === r && START_SQUARES[col][1] === c);
 
-                      let bg = cell ? COLOR_HEX[cell] : "#ffffff";
+                      let bg = cell ? COLOR_HEX[cell] : "#FFFBF5";
                       let outline = "none";
                       let boxShadow: string | undefined;
                       if (preview) {
@@ -733,41 +732,42 @@ const Blokus: React.FC = () => {
             {message && <GameMessage message={message} />}
 
             {disconnectCountdown !== null && (
-              <div style={{ marginTop: 8, padding: "10px 14px", background: "rgba(245,158,11,0.15)", border: "1px solid #f59e0b", borderRadius: 8, color: "#fde68a", fontSize: 13, fontWeight: 600, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div style={{ ...CARD, marginTop: 8, padding: "10px 14px", borderLeft: "10px solid #F2B830", fontSize: 13, fontWeight: 700, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span>Opponent disconnected</span>
-                <span style={{ fontVariantNumeric: "tabular-nums", fontSize: 15, fontWeight: 800 }}>{disconnectCountdown}s</span>
+                <span style={{ ...display(22), fontVariantNumeric: "tabular-nums" }}>{disconnectCountdown}S</span>
               </div>
             )}
 
             {!gameOver && (
-              <div style={{ marginTop: 12, padding: 12, border: `2px solid ${COLOR_HEX[state.current]}`, borderRadius: 6, background: "rgba(255,255,255,0.06)", backdropFilter: "blur(8px)", boxShadow: `0 0 20px ${COLOR_HEX[state.current]}33` }}>
-                <div style={{ fontWeight: 600, marginBottom: 4 }}>
-                  {isMyTurn ? `Your turn: ${nameFor(currentPlayer)}` : `Waiting for ${nameFor(currentPlayer)}…`}
-                </div>
-                <div style={{ marginBottom: 6, color: "#94a3b8", fontSize: 14, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                  <span>
-                    Now playing:{" "}
-                    <span style={{ background: COLOR_HEX[state.current], color: "#fff", padding: "2px 8px", borderRadius: 3, fontWeight: 600 }}>
-                      {colorLabel(state.current, COLOR_HEX)}
-                    </span>
+              <div style={{ marginTop: 12, padding: 14, background: SKY.panel, color: SKY.cream, borderTop: `10px solid ${COLOR_HEX[state.current]}`, borderRadius: 6, boxShadow: `4px 4px 0 ${SKY.ink}` }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 6 }}>
+                  <span style={display(26)}>
+                    {isMyTurn ? "YOUR TURN" : `${nameFor(currentPlayer).toUpperCase()}'S TURN`}
                   </span>
                   {turnTimeLeft !== null && (
-                    <span style={{ fontSize: 22, fontWeight: 800, fontVariantNumeric: "tabular-nums", color: turnTimeLeft <= 5 ? "#ef4444" : turnTimeLeft <= 10 ? "#f59e0b" : "#f8fafc", transition: "color 0.3s" }}>
-                      {turnTimeLeft}s
+                    <span style={{ ...display(30), fontVariantNumeric: "tabular-nums", color: turnTimeLeft <= 5 ? "#FF8A8A" : turnTimeLeft <= 10 ? "#F7D774" : SKY.cream, transition: "color 0.3s" }}>
+                      {turnTimeLeft}S
                     </span>
                   )}
                 </div>
+                <div style={{ marginBottom: 8, fontSize: 13, display: "flex", alignItems: "center", gap: 8 }}>
+                  Now playing
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, background: SKY.cream, color: SKY.ink, padding: "2px 8px", borderRadius: 3, fontWeight: 700 }}>
+                    <span aria-hidden style={{ width: 12, height: 12, background: COLOR_HEX[state.current], border: `2px solid ${SKY.ink}` }} />
+                    {colorLabel(state.current, COLOR_HEX)}
+                  </span>
+                </div>
                 {turnTimeLeft !== null && (
-                  <div style={{ height: 4, background: "rgba(255,255,255,0.1)", borderRadius: 2, marginBottom: 8, overflow: "hidden" }}>
-                    <div style={{ height: "100%", width: `${(turnTimeLeft / gameSettings.timerSeconds) * 100}%`, background: turnTimeLeft <= 5 ? "#ef4444" : turnTimeLeft <= 10 ? "#f59e0b" : COLOR_HEX[state.current], borderRadius: 2, transition: "width 1s linear, background 0.3s" }} />
+                  <div style={{ height: 6, background: "rgba(255,255,255,0.15)", borderRadius: 3, marginBottom: 8, overflow: "hidden" }}>
+                    <div style={{ height: "100%", width: `${(turnTimeLeft / gameSettings.timerSeconds) * 100}%`, background: turnTimeLeft <= 5 ? "#FF8A8A" : turnTimeLeft <= 10 ? "#F7D774" : SKY.pink, borderRadius: 3, transition: "width 1s linear, background 0.3s" }} />
                   </div>
                 )}
                 {isFirstMove(state, state.current) ? (
-                  <div style={{ fontSize: 13, color: "#94a3b8" }}>
+                  <div style={{ fontSize: 12, color: "#D6D0F5" }}>
                     First {colorLabel(state.current, COLOR_HEX)} move: piece must cover corner ({START_SQUARES[state.current][0] + 1}, {START_SQUARES[state.current][1] + 1}).
                   </div>
                 ) : (
-                  <div style={{ fontSize: 13, color: "#94a3b8" }}>
+                  <div style={{ fontSize: 12, color: "#D6D0F5" }}>
                     Must touch a diagonal corner of an existing {colorLabel(state.current, COLOR_HEX)} piece, with no shared edges.
                   </div>
                 )}
@@ -784,9 +784,9 @@ const Blokus: React.FC = () => {
 
                 {orientation && isMyTurn && isMobile && (
                   <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
-                    <div style={{ fontSize: 12, color: "#94a3b8" }}>Drag on the board to position, then tap Place:</div>
+                    <div style={{ fontSize: 12, color: "#D6D0F5" }}>Drag on the board to position, then tap Place:</div>
                     {submitFeedback === "illegal" && (
-                      <div style={{ padding: "8px 12px", background: "rgba(220,38,38,0.2)", border: "1px solid #dc2626", borderRadius: 6, color: "#fca5a5", fontSize: 14, fontWeight: 600, textAlign: "center" }}>
+                      <div style={{ padding: "8px 12px", background: SKY.cream, borderLeft: "10px solid #D9483F", borderRadius: 4, color: SKY.ink, fontSize: 14, fontWeight: 700, textAlign: "center" }}>
                         That's illegal!
                       </div>
                     )}
@@ -805,26 +805,25 @@ const Blokus: React.FC = () => {
                         }
                       }}
                       style={{
-                        padding: "12px 0",
-                        fontSize: 15,
-                        fontWeight: 700,
-                        borderRadius: 8,
-                        border: "none",
-                        background: hover ? `linear-gradient(135deg, ${COLOR_HEX[state.current]}, ${COLOR_HEX[state.current]}99)` : "rgba(255,255,255,0.08)",
-                        color: hover ? "#fff" : "#475569",
+                        ...display(22),
+                        height: 52,
+                        borderRadius: 4,
+                        border: `2px solid ${SKY.ink}`,
+                        background: hover ? SKY.pink : "#9A91CF",
+                        color: hover ? SKY.ink : "#5B5394",
                         cursor: hover ? "pointer" : "not-allowed",
-                        boxShadow: hover ? `0 0 20px ${COLOR_HEX[state.current]}55` : "none",
+                        boxShadow: hover ? `0 4px 0 ${SKY.ink}` : "none",
                       }}
                     >
-                      Place Piece
+                      PLACE PIECE
                     </button>
                   </div>
                 )}
 
                 {orientation && isMyTurn && !isMobile && (
                   <div style={{ marginTop: 10 }}>
-                    <div style={{ fontSize: 12, color: "#94a3b8", marginBottom: 4 }}>Click a board cell to place — that cell becomes the piece's top-left corner:</div>
-                    <div style={{ transform: myPlayerId === "B" ? "rotate(180deg)" : undefined, display: "inline-block" }}>
+                    <div style={{ fontSize: 12, color: "#D6D0F5", marginBottom: 4 }}>Click a board cell to place — that cell becomes the piece's top-left corner:</div>
+                    <div style={{ transform: myPlayerId === "B" ? "rotate(180deg)" : undefined, display: "inline-block", padding: 6, background: SKY.cream, borderRadius: 4 }}>
                       <ShapePreview shape={orientation} color={COLOR_HEX[state.current]} cellPx={20} />
                     </div>
                   </div>
@@ -843,24 +842,22 @@ const Blokus: React.FC = () => {
                       style={{
                         flex: 1,
                         minWidth: 0,
-                        border: isActive ? `2px solid ${COLOR_HEX[color]}` : `1px solid rgba(255,255,255,0.1)`,
-                        borderRadius: 8,
+                        ...CARD,
+                        borderTop: `8px solid ${COLOR_HEX[color]}`,
                         padding: "8px 8px 6px",
-                        background: isActive ? `${COLOR_HEX[color]}11` : "rgba(255,255,255,0.02)",
-                        boxShadow: isActive ? `0 0 20px ${COLOR_HEX[color]}33` : "none",
+                        opacity: isActive || isNext ? 1 : 0.85,
                       }}
                     >
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
-                        <span style={{ width: 9, height: 9, borderRadius: 2, background: COLOR_HEX[color], flexShrink: 0 }} />
-                        <strong style={{ fontSize: 12 }}>{colorLabel(color, COLOR_HEX)}</strong>
-                        <span style={{ fontSize: 10, color: "#64748b" }}>{state.remaining[color].size} left</span>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
+                        <strong style={display(18)}>{colorLabel(color, COLOR_HEX).toUpperCase()}</strong>
+                        <span style={{ fontSize: 11, color: SKY.muted, whiteSpace: "nowrap" }}>{state.remaining[color].size} left</span>
                         {isActive && (
-                          <span style={{ marginLeft: "auto", fontSize: 10, fontWeight: 700, background: COLOR_HEX[color], color: "#fff", padding: "1px 6px", borderRadius: 10 }}>
+                          <span style={{ marginLeft: "auto", fontSize: 11, fontWeight: 700, background: SKY.pink, color: SKY.ink, border: `2px solid ${SKY.ink}`, padding: "1px 8px", borderRadius: 3, whiteSpace: "nowrap" }}>
                             Playing
                           </span>
                         )}
                         {isNext && (
-                          <span style={{ marginLeft: "auto", fontSize: 10, color: "#94a3b8", padding: "1px 6px", borderRadius: 10, border: "1px solid rgba(255,255,255,0.15)" }}>
+                          <span style={{ marginLeft: "auto", fontSize: 11, color: SKY.muted, padding: "1px 8px", borderRadius: 3, border: `2px solid #E3D6C8`, whiteSpace: "nowrap" }}>
                             Up next
                           </span>
                         )}
@@ -886,33 +883,33 @@ const Blokus: React.FC = () => {
 
       {/* Game-over modal */}
       {(gameOver || opponentAbandoned) && !gameOverDismissed && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100, padding: 24 }}>
-          <div style={{ background: "linear-gradient(160deg, #1f0d14 0%, #0d1117 100%)", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 20, padding: "40px 36px", maxWidth: 420, width: "100%", textAlign: "center", boxShadow: "0 0 80px rgba(236,72,153,0.3), 0 24px 64px rgba(0,0,0,0.7)", position: "relative" }}>
-            <button onClick={() => setGameOverDismissed(true)} style={{ position: "absolute", top: 12, right: 14, background: "transparent", border: "none", color: "#94a3b8", fontSize: 22, cursor: "pointer", lineHeight: 1, padding: 4 }} aria-label="Close">×</button>
+        <div style={{ position: "fixed", inset: 0, background: "rgba(30,21,70,0.6)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100, padding: 24 }}>
+          <div style={{ ...CARD, boxShadow: `8px 8px 0 ${SKY.panel}`, padding: "36px 32px", maxWidth: 440, width: "100%", textAlign: "center", position: "relative" }}>
+            <button onClick={() => setGameOverDismissed(true)} style={{ position: "absolute", top: 12, right: 14, background: "transparent", border: "none", color: SKY.ink, fontSize: 24, cursor: "pointer", lineHeight: 1, padding: 4 }} aria-label="Close">×</button>
             <div style={{ fontSize: 56, marginBottom: 12 }}>
               {opponentAbandoned ? "🚪" : teamA < teamB ? "🏆" : teamB < teamA ? "🏆" : "🤝"}
             </div>
-            <h2 style={{ margin: "0 0 8px", fontSize: 28, fontWeight: 800, letterSpacing: 1 }}>
-              {opponentAbandoned ? "Opponent Left" : "Game Over"}
+            <h2 style={{ ...display(44), margin: "0 0 8px" }}>
+              {opponentAbandoned ? "OPPONENT LEFT" : "GAME OVER"}
             </h2>
-            <p style={{ margin: "0 0 28px", color: "#f9a8d4", fontSize: 16 }}>{winnerText}</p>
+            <p style={{ margin: "0 0 24px", fontWeight: 700 }}>{winnerText}</p>
 
             <div style={{ display: "flex", gap: 12, marginBottom: 28 }}>
               {(["A", "B"] as PlayerId[]).map((player) => {
                 const score = player === "A" ? teamA : teamB;
                 const isWinner = (player === "A" && teamA < teamB) || (player === "B" && teamB < teamA);
                 return (
-                  <div key={player} style={{ flex: 1, padding: "14px 12px", borderRadius: 12, border: isWinner ? "1px solid rgba(236,72,153,0.6)" : "1px solid rgba(255,255,255,0.1)", background: isWinner ? "rgba(236,72,153,0.15)" : "rgba(255,255,255,0.04)" }}>
-                    <div style={{ fontSize: 13, color: "#94a3b8", marginBottom: 4 }}>{nameFor(player)}</div>
-                    <div style={{ fontSize: 28, fontWeight: 800, color: isWinner ? "#f9a8d4" : "#f8fafc" }}>{score}</div>
-                    <div style={{ fontSize: 11, color: "#64748b" }}>points remaining</div>
+                  <div key={player} style={{ flex: 1, minWidth: 0, padding: "14px 12px", borderRadius: 4, border: `2px solid ${isWinner ? SKY.ink : "#E3D6C8"}`, background: isWinner ? "#F7C6DA" : "#fff" }}>
+                    <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{nameFor(player)}</div>
+                    <div style={display(36)}>{score}</div>
+                    <div style={{ fontSize: 11, color: SKY.muted }}>points left</div>
                     {COLORS_FOR[player].map((c) => (
                       <div key={c} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 6 }}>
                         <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12 }}>
-                          <span style={{ width: 8, height: 8, borderRadius: 2, background: COLOR_HEX[c], display: "inline-block" }} />
+                          <span style={{ width: 10, height: 10, background: COLOR_HEX[c], border: `1px solid ${SKY.ink}`, display: "inline-block" }} />
                           {colorLabel(c, COLOR_HEX)}
                         </span>
-                        <span style={{ fontSize: 12, color: "#94a3b8" }}>{colorScore(state, c)}</span>
+                        <span style={{ fontSize: 12, color: SKY.muted }}>{colorScore(state, c)}</span>
                       </div>
                     ))}
                   </div>
@@ -922,14 +919,14 @@ const Blokus: React.FC = () => {
 
             <button
               onClick={handleRematch}
-              style={{ width: "100%", padding: "14px 0", fontSize: 16, fontWeight: 700, borderRadius: 10, border: "none", background: "linear-gradient(135deg, #ec4899, #be185d)", color: "#fff", cursor: "pointer", boxShadow: "0 0 32px rgba(236,72,153,0.5)", letterSpacing: 1 }}
+              style={{ ...display(24), width: "100%", height: 58, borderRadius: 4, border: `2px solid ${SKY.ink}`, background: SKY.pink, color: SKY.ink, cursor: "pointer", boxShadow: `0 4px 0 ${SKY.ink}` }}
             >
-              Play Again
+              PLAY AGAIN
             </button>
           </div>
         </div>
       )}
-    </div>
+    </Sky>
   );
 };
 

@@ -167,6 +167,38 @@ export const PLAYER_FOR_COLOR: Record<ColorId, PlayerId> = {
   4: "B",
 };
 
+// -------------------- Colour names --------------------
+// The palette's 16 hue families, shown with plain names in the game.
+const BASIC_NAME: Record<string, string> = {
+  Red: "Red", Rose: "Pink", Orange: "Orange", Amber: "Orange", Yellow: "Yellow",
+  Lime: "Green", Green: "Green", Emerald: "Green", Teal: "Teal", Cyan: "Teal",
+  "Sky Blue": "Blue", Blue: "Blue", Indigo: "Blue", Violet: "Purple", Purple: "Purple", Fuchsia: "Pink",
+};
+
+/** "Rich Red" → "Red", "Light Sky Blue" → "Blue". */
+export function basicColorName(hex: string): string | null {
+  const full = PALETTE_NAMES[hex.toLowerCase()];
+  if (!full) return null;
+  const family = full.replace(/^(Dark|Deep|Rich|Bright|Light|Pale|Soft) /, "");
+  return BASIC_NAME[family] ?? family;
+}
+
+/**
+ * Names for the four board colours: plain names, unless two colours would
+ * share one, in which case those two keep their fuller palette names.
+ */
+export function colorNames(colorHex: Record<ColorId, string>): Record<ColorId, string> {
+  const basic = {} as Record<ColorId, string>;
+  for (const id of COLOR_ORDER) basic[id] = basicColorName(colorHex[id]) ?? COLOR_NAME[id];
+  const out = { ...basic };
+  for (const id of COLOR_ORDER) {
+    if (COLOR_ORDER.some((o) => o !== id && basic[o] === basic[id])) {
+      out[id] = PALETTE_NAMES[colorHex[id].toLowerCase()] ?? basic[id];
+    }
+  }
+  return out;
+}
+
 // -------------------- Player colours --------------------
 // Each player picks two colours (or keeps the defaults) before they know which
 // side they'll get. Their first pick goes on their first colour in turn order.
