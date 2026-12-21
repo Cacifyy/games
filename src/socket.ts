@@ -31,6 +31,14 @@ export class BlokusSocket {
 
   onEvent?: (event: ServerEvent) => void;
 
+  // Closing the tab doesn't run close(), so tell the server on page exit too.
+  // The server only uses "leave" to drop a waiting player; games are unaffected.
+  private readonly _onPageHide = () => this._send({ type: "leave" });
+
+  constructor() {
+    window.addEventListener("pagehide", this._onPageHide);
+  }
+
   // ── Public API ────────────────────────────────────────────────────────────
 
   connect(url: string, name: string, preferredSide: "A" | "B", settings: GameSettings, colors?: Record<string, string>): void {
@@ -56,6 +64,9 @@ export class BlokusSocket {
   close(): void {
     this._clearToken();
     this._cancelRetry();
+    window.removeEventListener("pagehide", this._onPageHide);
+    // Let the server drop us from the queue now; the close itself can arrive late.
+    this._send({ type: "leave" });
     if (this.ws) {
       this.ws.onclose = null;
       this.ws.close();

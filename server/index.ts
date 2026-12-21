@@ -11,7 +11,11 @@ interface RejoinMsg       { type: "rejoin";       token: string }
 interface MoveMsg         { type: "move";         state: unknown }
 interface CreateLobbyMsg  { type: "create_lobby"; name: string; preferredSide: PlayerId; colors?: Record<string, string>; settings?: unknown }
 interface JoinLobbyMsg    { type: "join_lobby";   name: string; code: string; colors?: Record<string, string> }
-type ClientMsg = JoinMsg | RejoinMsg | MoveMsg | CreateLobbyMsg | JoinLobbyMsg;
+// Sent by a client just before it closes on purpose. Closes can take a few
+// seconds to reach us through Fly's proxy, so this lets us drop the player
+// from the queue straight away instead of pairing someone with them.
+interface LeaveMsg        { type: "leave" }
+type ClientMsg = JoinMsg | RejoinMsg | MoveMsg | CreateLobbyMsg | JoinLobbyMsg | LeaveMsg;
 
 const PORT = Number(process.env.PORT ?? 3001);
 const GRACE_MS = 60_000; // wait 60s before declaring a player gone
@@ -85,6 +89,18 @@ function send(ws: WebSocket | null, payload: object): void {
 
 function other(side: PlayerId): PlayerId {
   return side === "A" ? "B" : "A";
+}
+
+// Take a socket out of the quick-match queue or private lobbies.
+// Returns the player's name if they were waiting, otherwise null.
+function removeWaiting(ws: WebSocket): string | null {
+  for (const [key, w] of waiting) {
+    if (w.ws === ws) { waiting.delete(key); return w.name; }
+  }
+  for (const [code, lobby] of privateLobbies) {
+    if (lobby.ws === ws) { privateLobbies.delete(code); return lobby.name; }
+  }
+  return null;
 }
 
 // Pair a waiting player with a newcomer. The waiting player's side and
@@ -168,7 +184,11 @@ wss.on("connection", (ws) => {
     if (msg.type === "join") {
       const settings = normalizeSettings(msg.settings);
       const key = queueKey(settings);
-      const host = waiting.get(key);
+      let host = waiting.get(key);
+      if (host && host.ws.readyState !== WebSocket.OPEN) {
+        waiting.delete(key); // already closing; don't pair with it
+        host = undefined;
+      }
       if (!host) {
         waiting.set(key, { ws, name: msg.name, preferredSide: msg.preferredSide, colors: msg.colors, settings });
         send(ws, { type: "waiting" });
@@ -207,6 +227,13 @@ wss.on("connection", (ws) => {
       return;
     }
 
+    // ── Leave (queue / private lobby only; games still use the grace period) ─
+    if (msg.type === "leave") {
+      const removed = removeWaiting(ws);
+      if (removed) console.log(`${removed} left before being paired`);
+      return;
+    }
+
     // ── Move relay ───────────────────────────────────────────────────────────
     if (msg.type === "move") {
       const session = sockets.get(ws);
@@ -220,13 +247,7 @@ wss.on("connection", (ws) => {
   ws.on("close", () => {
     console.log(`Client disconnected (${wss.clients.size} remaining)`);
 
-    for (const [key, w] of waiting) {
-      if (w.ws === ws) { waiting.delete(key); return; }
-    }
-
-    for (const [code, lobby] of privateLobbies) {
-      if (lobby.ws === ws) { privateLobbies.delete(code); return; }
-    }
+    if (removeWaiting(ws)) return;
 
     const session = sockets.get(ws);
     if (!session) return;
