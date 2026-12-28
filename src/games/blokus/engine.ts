@@ -24,7 +24,8 @@ export interface GameState {
   current: ColorId;
   remaining: Record<ColorId, Set<string>>;
   history: PlacedPiece[];
-  consecutivePasses: number;
+  /** Turns each colour has skipped in a row; placing a piece resets it. */
+  skips: Record<ColorId, number>;
   lastPlacedWasMonomino: Record<ColorId, boolean>;
   finished: Record<ColorId, boolean>;
   passed: Record<ColorId, boolean>;
@@ -43,7 +44,7 @@ export interface SerializedState {
   current: ColorId;
   remaining: Record<string, string[]>;
   history: Array<{ color: ColorId; pieceId: string; cells: [number, number][] }>;
-  consecutivePasses: number;
+  skips: Record<string, number>;
   lastPlacedWasMonomino: Record<string, boolean>;
   finished: Record<string, boolean>;
   passed: Record<string, boolean>;
@@ -392,16 +393,17 @@ export function hasAnyLegalMove(
 // Every change to GameState goes through these, so both clients apply the
 // same rules. All are pure: they return a new state and never mutate.
 //
-// consecutivePasses counts turns *skipped* in a row (skip button or timer
-// running out). Anything else that changes the game resets it to 0: placing a
-// piece, resigning, or being knocked out. So "count >= colours still in" means
-// every remaining colour skipped with nothing happening in between.
+// Skips (skip button or timer running out) are counted per colour. A colour
+// that skips MAX_SKIPS turns in a row is out for the rest of the game; placing
+// a piece resets its count. Other colours' moves don't affect it.
+
+export const MAX_SKIPS = 2;
 
 export function isFirstMove(state: GameState, color: ColorId): boolean {
   return !state.history.some((h) => h.color === color);
 }
 
-/** Still in the game: hasn't resigned, been knocked out or placed every piece. */
+/** Still in the game: hasn't resigned, been knocked out, skipped out or placed every piece. */
 export function isActive(state: GameState, color: ColorId): boolean {
   return !state.passed[color] && !state.finished[color];
 }
@@ -410,13 +412,9 @@ export function activeColors(state: GameState): ColorId[] {
   return COLOR_ORDER.filter((c) => isActive(state, c));
 }
 
-/**
- * The game ends when every colour is out, or when every colour still in has
- * skipped in a row with nothing else happening (nobody is going to move again).
- */
+/** The game ends when every colour is out. */
 export function isGameOver(state: GameState): boolean {
-  const active = activeColors(state).length;
-  return active === 0 || state.consecutivePasses >= active;
+  return activeColors(state).length === 0;
 }
 
 export type MoveResult =
@@ -461,32 +459,34 @@ export function placePiece(
       remaining,
       history: [...state.history, { color, pieceId, cells }],
       current: nextColor(color),
-      consecutivePasses: 0,
+      skips: { ...state.skips, [color]: 0 },
       finished: { ...state.finished, [color]: remaining[color].size === 0 },
       lastPlacedWasMonomino: { ...state.lastPlacedWasMonomino, [color]: pieceId === "I1" },
     },
   };
 }
 
-/** The current colour gives up this turn only (skip button or timer). */
+/**
+ * The current colour gives up this turn (skip button or timer). Its
+ * MAX_SKIPS-th skip in a row puts it out for the rest of the game.
+ */
 export function skipTurn(state: GameState): GameState {
+  const color = state.current;
+  const count = state.skips[color] + 1;
   return {
     ...state,
-    current: nextColor(state.current),
-    consecutivePasses: state.consecutivePasses + 1,
+    current: nextColor(color),
+    skips: { ...state.skips, [color]: count },
+    passed: { ...state.passed, [color]: state.passed[color] || count >= MAX_SKIPS },
   };
 }
 
-/**
- * The current colour drops out for the rest of the game. This changes who is
- * left, so earlier skips no longer count towards ending the game.
- */
+/** The current colour drops out for the rest of the game. */
 export function resign(state: GameState): GameState {
   return {
     ...state,
     passed: { ...state.passed, [state.current]: true },
     current: nextColor(state.current),
-    consecutivePasses: 0,
   };
 }
 
@@ -538,7 +538,7 @@ export function makeInitialState(): GameState {
     current: 1,
     remaining: { 1: emptySet(), 2: emptySet(), 3: emptySet(), 4: emptySet() },
     history: [],
-    consecutivePasses: 0,
+    skips: { 1: 0, 2: 0, 3: 0, 4: 0 },
     lastPlacedWasMonomino: { 1: false, 2: false, 3: false, 4: false },
     finished: { 1: false, 2: false, 3: false, 4: false },
     passed: { 1: false, 2: false, 3: false, 4: false },
@@ -563,7 +563,7 @@ export function serializeState(gs: GameState): SerializedState {
       "4": [...gs.remaining[4]],
     },
     history: gs.history,
-    consecutivePasses: gs.consecutivePasses,
+    skips: gs.skips as Record<string, number>,
     lastPlacedWasMonomino: gs.lastPlacedWasMonomino as Record<string, boolean>,
     finished: gs.finished as Record<string, boolean>,
     passed: gs.passed as Record<string, boolean>,
@@ -581,7 +581,7 @@ export function deserializeState(s: SerializedState): GameState {
       4: new Set(s.remaining["4"] ?? []),
     },
     history: s.history.map((h) => ({ ...h, color: h.color as ColorId })),
-    consecutivePasses: s.consecutivePasses,
+    skips: s.skips as Record<ColorId, number>,
     lastPlacedWasMonomino: s.lastPlacedWasMonomino as Record<ColorId, boolean>,
     finished: s.finished as Record<ColorId, boolean>,
     passed: s.passed as Record<ColorId, boolean>,

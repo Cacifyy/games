@@ -45,6 +45,15 @@ function colorLabel(c: ColorId, colorHex: Record<ColorId, string>): string {
   return colorNames(colorHex)[c];
 }
 
+/** What to say after `before.current` skips its turn. */
+function skipMessage(before: GameState, colorHex: Record<ColorId, string>): string {
+  const c = before.current;
+  const name = colorLabel(c, colorHex);
+  return isActive(skipTurnRule(before), c)
+    ? `${name} skipped. If it skips its next turn too, it's out.`
+    : `${name} skipped twice in a row and is out for the rest of the game.`;
+}
+
 const CARD: React.CSSProperties = {
   background: SKY.cream,
   color: SKY.ink,
@@ -245,8 +254,6 @@ const Blokus: React.FC = () => {
   const isMyTurn = myPlayerId === null || currentPlayer === myPlayerId;
   const isMyTurnRef = useRef(isMyTurn);
   isMyTurnRef.current = isMyTurn;
-  const currentColorRef = useRef(state.current);
-  currentColorRef.current = state.current;
 
   const nextUpColor: ColorId | null = useMemo(() => {
     if (!myPlayerId) return null;
@@ -302,7 +309,6 @@ const Blokus: React.FC = () => {
   useEffect(() => {
     if (turnTimeLeft !== 0 || gameOver) return;
     if (!isMyTurnRef.current) return;
-    const c = currentColorRef.current;
     setState((prev) => {
       const newState = skipTurnRule(prev);
       socketRef.current?.sendMove(serializeState(newState));
@@ -310,7 +316,7 @@ const Blokus: React.FC = () => {
     });
     setSelectedPieceId(null);
     setOrientation(null);
-    setMessage(`Time's up! ${colorLabel(c, COLOR_HEX)}'s turn was skipped.`);
+    setMessage(`Time's up! ${skipMessage(state, COLOR_HEX)}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [turnTimeLeft, gameOver]);
 
@@ -494,13 +500,12 @@ const Blokus: React.FC = () => {
 
   function skipTurn() {
     if (gameOver || !isMyTurn) return;
-    const c = state.current;
     const newState = skipTurnRule(state);
     setState(newState);
     socketRef.current?.sendMove(serializeState(newState));
     setSelectedPieceId(null);
     setOrientation(null);
-    setMessage(`${colorLabel(c, COLOR_HEX)} skipped their turn.`);
+    setMessage(skipMessage(state, COLOR_HEX));
   }
 
   function resetGame() {

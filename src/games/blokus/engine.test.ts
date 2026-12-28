@@ -137,20 +137,43 @@ test("score is squares left over: 89 at the start", () => {
 
 // -------------------- Skips, resigning, game over --------------------
 
-test("skipTurn advances and counts the skip; placing a piece resets the count", () => {
+/** Let the game move past colours that are out, as the app does. */
+function advance(s: GameState): GameState {
+  for (let step = autoStep(s); step; step = autoStep(s)) s = step.state;
+  return s;
+}
+
+test("skipTurn advances and counts the skip for that colour only", () => {
   const s = skipTurn(makeInitialState());
   assert.equal(s.current, 2);
-  assert.equal(s.consecutivePasses, 1);
-  const r = placePiece(s, "I1", I1, 0, 19); // Yellow's corner
-  assert.ok(r.ok);
-  assert.equal(r.state.consecutivePasses, 0);
+  assert.deepEqual(s.skips, { 1: 1, 2: 0, 3: 0, 4: 0 });
+  assert.equal(s.passed[1], false);
 });
 
-test("resign takes the colour out and resets the skip count", () => {
-  const s = resign({ ...makeInitialState(), consecutivePasses: 2 });
+test("a second skip in a row puts the colour out, even if others played in between", () => {
+  let s = skipTurn(makeInitialState()); // Blue
+  const r = placePiece(s, "I1", I1, 0, 19); // Yellow's corner
+  assert.ok(r.ok);
+  assert.equal(r.state.skips[1], 1, "Yellow's move doesn't clear Blue's skip");
+  s = skipTurn({ ...r.state, current: 1 }); // Blue again
   assert.equal(s.passed[1], true);
   assert.equal(s.current, 2);
-  assert.equal(s.consecutivePasses, 0);
+  assert.equal(isGameOver(s), false, "the others play on");
+});
+
+test("placing a piece resets the colour's own skips", () => {
+  const skipped = skipTurn(makeInitialState());
+  const r = placePiece({ ...skipped, current: 1 }, "I1", I1, 19, 0); // Blue's corner
+  assert.ok(r.ok);
+  assert.equal(r.state.skips[1], 0);
+  const s = skipTurn({ ...r.state, current: 1 });
+  assert.equal(s.passed[1], false, "one skip after placing is not two in a row");
+});
+
+test("resign takes the colour out", () => {
+  const s = resign(makeInitialState());
+  assert.equal(s.passed[1], true);
+  assert.equal(s.current, 2);
 });
 
 test("game is over when every colour is out", () => {
@@ -158,39 +181,30 @@ test("game is over when every colour is out", () => {
   assert.equal(isGameOver(withOut([1, 2, 3, 4])), true);
 });
 
-test("game is over when every remaining colour skips in a row", () => {
+test("with four colours in, everyone skipping ends the game after two full rounds", () => {
   let s = makeInitialState();
-  for (let i = 0; i < 3; i++) s = skipTurn(s);
+  for (let i = 0; i < 7; i++) s = skipTurn(s);
   assert.equal(isGameOver(s), false);
   s = skipTurn(s);
   assert.equal(isGameOver(s), true);
 });
 
-test("bug fix: knock-outs don't count as skips, so a colour that can still play isn't cut off", () => {
-  // Blue knocked out, Yellow times out once, then Red and Green are knocked out.
-  // The old rule counted all four as passes and ended the game with Yellow still able to play.
-  let s = withOut([], { current: 1 });
-  s = resign(s);    // Blue out (what autoStep does for a knock-out)
-  s = skipTurn(s);  // Yellow times out
-  s = resign(s);    // Red out
-  s = resign(s);    // Green out
+test("the last colour left gets another turn after one skip; a second ends the game", () => {
+  let s = advance(skipTurn(withOut([2, 3, 4])));
+  assert.equal(isGameOver(s), false);
   assert.equal(s.current, 1);
-  assert.equal(isGameOver(s), false, "Yellow still has moves and gets another turn");
-  // ...and the game only ends if Yellow then skips again with nothing else happening.
-  s = autoStep(s)!.state; // Blue is out: advance to Yellow
-  assert.equal(s.current, 2);
   s = skipTurn(s);
   assert.equal(isGameOver(s), true);
 });
 
-test("with two colours left, both skipping in a row ends the game", () => {
-  // Yellow and Green are out. Blue skips, Red skips: that's every remaining colour, so the game ends.
-  let s = withOut([2, 4]);
-  s = skipTurn(s); // Blue
-  s = autoStep(s)!.state; // Yellow out: advance
+test("other colours being knocked out doesn't cut off a colour that skipped once", () => {
+  let s = resign(makeInitialState()); // Blue out
+  s = skipTurn(s); // Yellow times out
+  s = resign(s); // Red out
+  s = resign(s); // Green out
+  s = advance(s);
   assert.equal(isGameOver(s), false);
-  s = skipTurn(s); // Red
-  assert.equal(isGameOver(s), true);
+  assert.equal(s.current, 2);
 });
 
 // -------------------- autoStep --------------------
@@ -208,7 +222,6 @@ test("autoStep knocks out a colour with no legal move", () => {
   assert.equal(step?.kind, "knockout");
   assert.ok(step?.kind === "knockout" && step.color === 1);
   assert.equal(step?.state.passed[1], true);
-  assert.equal(step?.state.consecutivePasses, 0);
 });
 
 test("autoStep does nothing when the colour can move or the game is over", () => {
@@ -226,8 +239,9 @@ test("hasAnyLegalMove finds the opening move", () => {
 test("state survives a round trip through JSON", () => {
   const r = placePiece(makeInitialState(), "V3", PIECE_BY_ID.V3.shape, 18, 0);
   assert.ok(r.ok);
-  const back = deserializeState(JSON.parse(JSON.stringify(serializeState(r.state))));
-  assert.deepEqual(back, r.state);
+  const s = skipTurn(r.state); // so the skip counts aren't all zero
+  const back = deserializeState(JSON.parse(JSON.stringify(serializeState(s))));
+  assert.deepEqual(back, s);
 });
 
 // -------------------- Player colours --------------------
