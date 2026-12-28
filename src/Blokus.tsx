@@ -309,6 +309,13 @@ const Blokus: React.FC = () => {
   useEffect(() => {
     if (turnTimeLeft !== 0 || gameOver) return;
     if (!isMyTurnRef.current) return;
+    // A piece sitting on a legal spot goes through instead of being skipped.
+    if (hover && preview?.ok) {
+      const name = colorLabel(state.current, COLOR_HEX);
+      tryPlaceAt(hover.r, hover.c);
+      setMessage(`Time's up! ${name}'s piece was placed where you had it.`);
+      return;
+    }
     setState((prev) => {
       const newState = skipTurnRule(prev);
       socketRef.current?.sendMove(serializeState(newState));
@@ -316,6 +323,7 @@ const Blokus: React.FC = () => {
     });
     setSelectedPieceId(null);
     setOrientation(null);
+    setHover(null);
     setMessage(`Time's up! ${skipMessage(state, COLOR_HEX)}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [turnTimeLeft, gameOver]);
@@ -495,6 +503,7 @@ const Blokus: React.FC = () => {
     socketRef.current?.sendMove(serializeState(newState));
     setSelectedPieceId(null);
     setOrientation(null);
+    setHover(null);
     setMessage(`${colorLabel(c, COLOR_HEX)} resigned (no more moves this game).`);
   }
 
@@ -505,6 +514,7 @@ const Blokus: React.FC = () => {
     socketRef.current?.sendMove(serializeState(newState));
     setSelectedPieceId(null);
     setOrientation(null);
+    setHover(null);
     setMessage(skipMessage(state, COLOR_HEX));
   }
 
@@ -584,6 +594,7 @@ const Blokus: React.FC = () => {
   }, []);
 
   const isMobile = windowWidth < 600;
+  const canPlace = !!hover && !!orientation;
 
   selectedPieceIdRef.current = selectedPieceId;
 
@@ -745,6 +756,49 @@ const Blokus: React.FC = () => {
             </div>
           </div>
 
+          {/* Rotate, flip and place, right under the board so they're in reach while dragging.
+              Shown for the whole turn so picking a piece doesn't shift the page. */}
+          {isMobile && isMyTurn && !gameOver && (
+            <div style={{ width: "100%", marginTop: -4, padding: 10, background: SKY.panel, borderRadius: 6, boxShadow: `4px 4px 0 ${SKY.ink}`, display: "flex", flexDirection: "column", gap: 8 }}>
+              <div role="status" style={{ fontSize: 12, lineHeight: "18px", textAlign: "center", color: submitFeedback ? "#FF8A8A" : "#D6D0F5", fontWeight: submitFeedback ? 700 : 400 }}>
+                {submitFeedback === "illegal" ? "That's illegal!"
+                  : !orientation ? "Pick a piece below to start."
+                  : "Drag on the board, then tap Place."}
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button onClick={rotateSelected} disabled={!orientation} style={{ ...btn(), flex: 1, minHeight: 44 }}>Rotate ⟳</button>
+                <button onClick={flipSelected} disabled={!orientation} style={{ ...btn(), flex: 1, minHeight: 44 }}>Flip ⇋</button>
+              </div>
+              <button
+                disabled={!canPlace}
+                onClick={() => {
+                  if (!hover || !orientation) return;
+                  const color = state.current;
+                  const v = validatePlacement(state.board, color, orientation, hover.r, hover.c, isFirstMove(state, color));
+                  if (v.ok) {
+                    tryPlaceAt(hover.r, hover.c);
+                    setSubmitFeedback(null);
+                  } else {
+                    setSubmitFeedback("illegal");
+                    setTimeout(() => setSubmitFeedback(null), 2000);
+                  }
+                }}
+                style={{
+                  ...display(22),
+                  height: 52,
+                  borderRadius: 4,
+                  border: `2px solid ${SKY.ink}`,
+                  background: canPlace ? SKY.pink : "#9A91CF",
+                  color: canPlace ? SKY.ink : "#5B5394",
+                  cursor: canPlace ? "pointer" : "not-allowed",
+                  boxShadow: canPlace ? `0 4px 0 ${SKY.ink}` : "none",
+                }}
+              >
+                PLACE PIECE
+              </button>
+            </div>
+          )}
+
           {/* Side panel */}
           <div style={{ width: isMobile ? "100%" : undefined, minWidth: isMobile ? 0 : 380, maxWidth: isMobile ? "100%" : 700 }}>
             <ScorePanel state={state} teamA={teamA} teamB={teamB} nameFor={nameFor} gameOver={gameOver} colorHex={COLOR_HEX} colorLight={COLOR_LIGHT} />
@@ -803,49 +857,15 @@ const Blokus: React.FC = () => {
 
                 {isMyTurn && (
                   <div style={{ marginTop: 10, display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    <button onClick={rotateSelected} disabled={!orientation} style={btn()}>Rotate ⟳</button>
-                    <button onClick={flipSelected} disabled={!orientation} style={btn()}>Flip ⇋</button>
+                    {!isMobile && (
+                      <>
+                        <button onClick={rotateSelected} disabled={!orientation} style={btn()}>Rotate ⟳</button>
+                        <button onClick={flipSelected} disabled={!orientation} style={btn()}>Flip ⇋</button>
+                      </>
+                    )}
                     <button onClick={() => setSelectedPieceId(null)} disabled={!selectedPieceId} style={btn()}>Deselect</button>
                     <button onClick={skipTurn} style={btn()}>Skip turn</button>
                     <button onClick={manualPass} style={btn("warn")}>Resign {colorLabel(state.current, COLOR_HEX)}</button>
-                  </div>
-                )}
-
-                {orientation && isMyTurn && isMobile && (
-                  <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
-                    <div style={{ fontSize: 12, color: "#D6D0F5" }}>Drag on the board to position, then tap Place:</div>
-                    {submitFeedback === "illegal" && (
-                      <div style={{ padding: "8px 12px", background: SKY.cream, borderLeft: "10px solid #D9483F", borderRadius: 4, color: SKY.ink, fontSize: 14, fontWeight: 700, textAlign: "center" }}>
-                        That's illegal!
-                      </div>
-                    )}
-                    <button
-                      disabled={!hover}
-                      onClick={() => {
-                        if (!hover || !orientation) return;
-                        const color = state.current;
-                        const v = validatePlacement(state.board, color, orientation, hover.r, hover.c, isFirstMove(state, color));
-                        if (v.ok) {
-                          tryPlaceAt(hover.r, hover.c);
-                          setSubmitFeedback(null);
-                        } else {
-                          setSubmitFeedback("illegal");
-                          setTimeout(() => setSubmitFeedback(null), 2000);
-                        }
-                      }}
-                      style={{
-                        ...display(22),
-                        height: 52,
-                        borderRadius: 4,
-                        border: `2px solid ${SKY.ink}`,
-                        background: hover ? SKY.pink : "#9A91CF",
-                        color: hover ? SKY.ink : "#5B5394",
-                        cursor: hover ? "pointer" : "not-allowed",
-                        boxShadow: hover ? `0 4px 0 ${SKY.ink}` : "none",
-                      }}
-                    >
-                      PLACE PIECE
-                    </button>
                   </div>
                 )}
 
